@@ -59,15 +59,20 @@ A call that opens a terminal shows its card in the transcript, even inside a scr
 ## For plugins
 `/v1/web/terminals` gives a page part inside a session's area two ways in: `TerminalsPane`, the pane's token
 (`useSessionSide()?.open(TerminalsPane, terminal)`), and `useOpenTerminal(session)`, which opens a new terminal where
-the session works and shows it there, as New terminal does (New terminal is built on it).
+the session works and shows it there, as New terminal does (New terminal is built on it). A plugin using it `requires`
+`pi.terminals` in its `plugin.json`.
 - `useOpenTerminal(session)` answers an opener, `(opening?: { command?, cwd?, name? }) => Promise<Result<TerminalId>>`,
   or `undefined` where New terminal isn't offered: while the session's terminals, where it works or its machines load,
   where it works nowhere, for a person who may only watch on its machine, and outside a session area.
-- `command` is typed into the new shell once its prompt is out, with Enter, as the agents' `open` types theirs; `cwd`
-  is relative to where the session works, or full (never from `~`); `name` names the window.
-- The terminal opens as the person's, with the machine rule checked at the open (Use); a command is nothing they
-  couldn't type themselves. A refusal comes back as a failed `Result`, which a command's handler answers as is: it
-  shows as the command's failure notice.
+- `command` is typed into the new shell once its first output pauses (its prompt; at most 5 s), with Enter, as the
+  agents' `open` types theirs; the pane shows the terminal once it is typed. `cwd` is relative to where the session
+  works, or full (never from `~`); `name` names the window.
+- One open at a time per `useOpenTerminal` call: another while one is still out answers `busy` and opens nothing, so a
+  plugin binding several commands calls the hook once per command. An open answered after the caller left the session
+  area shows nothing.
+- The terminal opens as the person's, with the machine rule checked at the open and again before the command is typed
+  (Use); a command is nothing they couldn't type themselves. A refusal comes back as a failed `Result`, which a
+  command's handler answers as is: it shows as the command's failure notice.
 
 A key that opens Neovim, its command handled in the session view's command scope: `pi:recipes`, "I want a key that
 opens a program in a terminal".

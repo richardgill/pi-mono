@@ -4,8 +4,10 @@
 // default size, the page's scheme) and shows it, also from its key (Ctrl+Shift+T here); with the session working
 // nowhere, or for a person who may only watch on its machine (Read), it isn't offered. Another plugin's open
 // (`useOpenTerminal`, New terminal's too) passes its command and name, starts in a folder relative to where the session
-// works or a full one, refuses one from `~` without opening, and is offered nowhere outside a session area. The
+// works or a full one, refuses one from `~` without opening, answers `busy` to a second open while one is out, shows
+// nothing for an open answered after the person moved to another session area, and is offered nowhere outside one. The
 // platform is Windows here, so `mod` is Ctrl.
+
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, ordered, sessionOf } from "@earendil-works/pi-roam/v1";
@@ -41,6 +43,27 @@ const opened = "t9" as TerminalId;
 /** What the pane was asked to show: `undefined` for the pane where it was. */
 const shown: (TerminalId | undefined)[] = [];
 
+/** What another plugin's opens answered, in order. */
+const results: Result<TerminalId>[] = [];
+
+/** `Terminals.open`'s answer held back until it settles (none: answered at once). */
+let held: Promise<void> | undefined;
+
+let page: PageStandIns | undefined;
+
+afterEach(async () => {
+	const done = page;
+	page = undefined;
+	shown.length = 0;
+	results.length = 0;
+	held = undefined;
+	try {
+		assert.deepEqual(done?.errors, []);
+	} finally {
+		await done?.close(context);
+	}
+});
+
 /** The session's terminals: none listed; `open` answers `t9` (the case's `answers`). */
 const TERMINALS: StandIn = {
 	serve: (host, calls) => {
@@ -75,16 +98,18 @@ const SIDE = {
 } as SessionSide;
 
 /**
- * The view, in a session area: a button to put the focus inside, where the session works and whether its machines are
- * in (a case waits for them), the pane's commands, and another plugin's open of `opening`.
+ * The view, in session area `side` (`SIDE` when left out): a button to put the focus inside, the area's key, where the
+ * session works and whether its machines are in (a case waits for them), the pane's commands, and another plugin's open
+ * of `opening` when one is given.
  */
-function View({ opening = {} }: { readonly opening?: TerminalOpening }) {
+function View({ opening, side = SIDE }: { readonly opening?: TerminalOpening; readonly side?: SessionSide }) {
 	const known = useSessionWhere(sessionOf(session));
 	const machines = useMachines(sessionOf(session));
 	return (
-		<SessionSideProvider value={SIDE}>
+		<SessionSideProvider value={side}>
 			<CommandScope>
 				<button data-in="" type="button" />
+				<output data-side="">{side.area}</output>
 				<output data-where="">{known.kind}</output>
 				<output data-machines="">{machines.kind}</output>
 				<TerminalsCommands
@@ -92,14 +117,11 @@ function View({ opening = {} }: { readonly opening?: TerminalOpening }) {
 					open={(terminal) => void shown.push(terminal)}
 					session={sessionOf(session)}
 				/>
-				<Opener opening={opening} />
+				{opening === undefined ? null : <Opener opening={opening} />}
 			</CommandScope>
 		</SessionSideProvider>
 	);
 }
-
-/** What another plugin's opens answered, in order. */
-const results: Result<TerminalId>[] = [];
 
 /** Another plugin's open of `opening`: a button while one is offered (`data-open`), else a mark (`data-no-open`). */
 function Opener({ opening }: { readonly opening: TerminalOpening }) {
@@ -110,11 +132,12 @@ function Opener({ opening }: { readonly opening: TerminalOpening }) {
 
 /**
  * The page: the session's agent thing at `location` (`null`: nowhere), its terminals served, the person's access to the
- * session's machine `access`.
+ * session's machine `access`; `allowWarnings` says why the case lets the page warn.
  */
-function openedPage(location: unknown, access: MachineAccess = "use"): Promise<PageStandIns> {
+function openedPage(location: unknown, access: MachineAccess = "use", allowWarnings?: string): Promise<PageStandIns> {
 	return pageStandIns(
 		{
+			...(allowWarnings === undefined ? {} : { allowWarnings }),
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -151,7 +174,11 @@ function openedPage(location: unknown, access: MachineAccess = "use"): Promise<P
 					archiveAgent: (args, ctx) => answer("archiveAgent", args, ctx),
 				})),
 			],
-			answers: ({ method }) => (method === "open" ? { terminal: opened } : undefined),
+			answers: async ({ method }) => {
+				if (method !== "open") return undefined;
+				await held;
+				return { terminal: opened };
+			},
 		},
 		context,
 	);
@@ -178,22 +205,8 @@ function opens(page: PageStandIns): readonly unknown[] {
 }
 
 describe("the terminals' commands", () => {
-	let page: PageStandIns | undefined;
-
 	beforeEach(() => {
 		Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
-	});
-
-	afterEach(async () => {
-		const done = page;
-		page = undefined;
-		shown.length = 0;
-		results.length = 0;
-		try {
-			assert.deepEqual(done?.errors, []);
-		} finally {
-			await done?.close(context);
-		}
 	});
 
 	it("opens the Terminals pane", async () => {
@@ -240,28 +253,19 @@ describe("the terminals' commands", () => {
 });
 
 describe("another plugin's open (useOpenTerminal)", () => {
-	let page: PageStandIns | undefined;
-
-	afterEach(async () => {
-		const done = page;
-		page = undefined;
-		shown.length = 0;
-		results.length = 0;
-		try {
-			assert.deepEqual(done?.errors, []);
-		} finally {
-			await done?.close(context);
-		}
-	});
-
 	/** Presses the open once it is offered. */
-	async function pressOpen(): Promise<void> {
+	async function press(): Promise<void> {
 		const button = await waitFor(() => {
 			const found = document.querySelector<HTMLElement>("[data-open]");
 			assert.ok(found !== null, "the open is offered");
 			return found;
 		});
 		await page!.user.click(button);
+	}
+
+	/** Presses the open once it is offered, and waits for its answer. */
+	async function pressOpen(): Promise<void> {
+		await press();
 		await waitFor(() => assert.equal(results.length, 1));
 	}
 
@@ -305,11 +309,54 @@ describe("another plugin's open (useOpenTerminal)", () => {
 		assert.deepEqual(opens(page), []);
 	});
 
+	it("answers busy to a second open while one is out, and opens once", async () => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		held = promise;
+		page = await openedPage(where, "use", "the second press answers busy, which `useAction` reports");
+		page.render(<View opening={{ command: "nvim" }} />);
+		await press();
+		await waitFor(() => assert.equal(opens(page!).length, 1));
+		await press();
+		await waitFor(() => assert.deepEqual(results, [{ kind: "busy" }]));
+		resolve();
+		await waitFor(() => assert.deepEqual(results, [{ kind: "busy" }, { kind: "done", value: opened }]));
+		assert.equal(opens(page).length, 1);
+		assert.ok(
+			page.warnings.some((line) => line.includes("answered busy")),
+			page.warnings.join("\n"),
+		);
+	});
+
+	it("shows nothing for an open answered after the person moved to another session area", async () => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		held = promise;
+		page = await openedPage(where);
+		page.render(<View opening={{ command: "nvim" }} />);
+		await press();
+		await waitFor(() => assert.equal(opens(page!).length, 1));
+		const other: (TerminalId | undefined)[] = [];
+		page.render(
+			<View
+				opening={{ command: "nvim" }}
+				side={
+					{
+						area: "other",
+						open: (_entry: unknown, value?: unknown) => void other.push(value as TerminalId),
+					} as SessionSide
+				}
+			/>,
+		);
+		await waitFor(() => assert.equal(document.querySelector("[data-side]")?.textContent, "other"));
+		resolve();
+		await waitFor(() => assert.deepEqual(results, [{ kind: "done", value: opened }]));
+		assert.deepEqual([shown, other], [[], []]);
+	});
+
 	it("is offered nowhere outside a session area", async () => {
 		page = await openedPage(where);
 		page.render(
 			<>
-				<View />
+				<View opening={{}} />
 				<Opener opening={{}} />
 			</>,
 		);

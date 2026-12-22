@@ -112,7 +112,7 @@ export const ColorScheme = oneOf("light", "dark");
 /** A terminal's name as it is opened with one: short, one line. */
 export const TerminalName = str({ min: 1, max: 60, pattern: "^[^\\n\\r]+$" });
 
-/** A command line typed into a new terminal's shell as a person's page opens it (`Terminals.open`). */
+/** A command line typed into a new terminal's shell. */
 export const TerminalCommand = str({ min: 1, max: 64 * 1024 });
 
 /**

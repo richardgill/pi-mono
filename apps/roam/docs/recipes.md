@@ -3962,7 +3962,7 @@ session view's command scope: a side entry's `commands`, mounted while a view wi
 
 ```tsx
 // acme-editor/web.tsx
-import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { type Command, command, plugin, TerminalIcon, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { useOpenTerminal } from "@earendil-works/pi-roam/v1/web/terminals";
 import { SessionParts, type SideCommandsProps, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -3986,6 +3986,7 @@ export default defineFacet((_host, self) => {
       commands: EditorCommands,
     }),
   ]);
+  self.contribute(Translations, messages.translations);
 });
 
 function EditorCommands({ session }: SideCommandsProps<undefined>) {
@@ -3997,12 +3998,9 @@ function EditorCommands({ session }: SideCommandsProps<undefined>) {
 }
 ```
 
-- `useOpenTerminal(session)` is `undefined` where New terminal isn't offered: while the session's terminals, where it
-  works or its machines load; where it works nowhere; for a person who may only watch on its machine; outside a
-  session's area. The command then has no handler and its key goes on to the browser.
-- `opening` takes `command` (typed with Enter once the shell's prompt is out), `cwd` (relative to where the session
-  works, or full; never from `~`) and `name` (the window's name). The open is the person's: the machine rule (Use) is
-  checked as for New terminal.
+- `useOpenTerminal(session)` is `undefined` where New terminal isn't offered: the command then has no handler and its
+  key goes on to the browser. One opener opens one terminal at a time (a second answers `busy`): call the hook once
+  per command. The plugin's `plugin.json` `requires` `pi.terminals`.
 
 See: [the terminals plugin's README](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/terminals/README.md)
 ("For plugins"), [page.md](page.md) "Commands and keys".

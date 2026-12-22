@@ -3,9 +3,9 @@
 // it; it tells each change as the splices of the rows that changed, and a replaced host (a reload) gives its screens
 // whole. Each call naming a terminal checks the caller's access to its machine, read anew: opening, closing, renaming,
 // sizing and colouring need Use (the agents Work), attaching only Read, so a person who may watch a terminal watches
-// it. Opening checks the machine it opens on, and types its command (if any) once the new shell's prompt is out.
-// `attach` answers the socket's address signed in once for the calling sign-in. A call cut while it waited (its caller
-// left the session) does nothing irreversible after Chord answered it.
+// it. Opening checks the machine it opens on, and again before it types its command (if any) once the new shell's
+// prompt is out. `attach` answers the socket's address signed in once for the calling sign-in. A call cut while it
+// waited (its caller left the session) does nothing irreversible after Chord answered it.
 
 import {
 	type Admission,
@@ -141,8 +141,14 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 						// Cut while the machine was asked: the call was answered already, nothing opens.
 						cut: ctx.abortSignal,
 					});
-					// Cut while the shell started: the call was answered already, nothing is typed.
-					if (command !== undefined) await typeCommand(opened, command, ctx.abortSignal);
+					if (command !== undefined) {
+						// Checked again after the wait: a person lowered to Read meanwhile, or gone from the session (the call
+						// cut: Chord answered it already), has nothing typed.
+						await typeCommand(opened, command, async () => {
+							await checkUse(things, session, at.machine, caller, ctx);
+							ctx.abortSignal?.throwIfAborted();
+						});
+					}
 					return { terminal: opened.row.terminal };
 				},
 				attach: async ({ terminal }, ctx) => {

@@ -111,11 +111,15 @@ function shellReady(terminal: RunningTerminal): Promise<void> {
 }
 
 /**
- * Types `command` and Enter into new terminal `terminal` once its shell is ready (`shellReady`); refused, typing
- * nothing, when `cut` aborted meanwhile (a person's call Chord answered already).
+ * Types `command` and Enter into new terminal `terminal` once its shell is ready (`shellReady`), after `check`, which
+ * refuses by throwing: then nothing is typed (a person's open checks they still may, after the wait).
  */
-export async function typeCommand(terminal: RunningTerminal, command: string, cut?: AbortSignal): Promise<void> {
+export async function typeCommand(
+	terminal: RunningTerminal,
+	command: string,
+	check?: () => Promise<void>,
+): Promise<void> {
 	await shellReady(terminal);
-	cut?.throwIfAborted();
+	await check?.();
 	terminal.write(new TextEncoder().encode(`${command}\r`));
 }

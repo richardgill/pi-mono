@@ -7,8 +7,9 @@
 // machine's home, by the machine rule; closing a terminal with a job in front of its shell answers busy until forced,
 // then kills it and removes its row, and one on a machine that can't tell what is in front (Windows) answers busy with
 // no program, telling the agents so, and one cut while it asked the machine (its caller left the session) kills
-// nothing, as an open cut while it placed its folder opens nothing; an open's command is typed into its new shell; a
-// rename shows in the list; a resize reaches every attached page. Its declaration changes only with its version.
+// nothing, as an open cut while it placed its folder opens nothing; an open's command is typed into its new shell, but
+// not for a person lowered to Read while it started; a rename shows in the list; a resize reaches every attached page.
+// Its declaration changes only with its version.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -351,6 +352,34 @@ describe("opening with a command", () => {
 			() => page.text(),
 			(text) => text.includes("OPENED-5"),
 		);
+	});
+
+	it("types nothing for a person lowered to Read while the shell started", async (t) => {
+		const keep = (await w.server.host.registry(MachineConnections, context)).value;
+		const machine = await keep.reach(w.device, ThisDevice.name, context);
+		assert.ok(machine?.terminals);
+		// The shell's output held back until the case lets it go: the command waits for its first prompt.
+		const { promise: printed, resolve: print } = Promise.withResolvers<void>();
+		const { promise: held, resolve: release } = Promise.withResolvers<void>();
+		const start = machine.terminals.open;
+		t.mock.method(machine.terminals, "open", (options: TerminalOptions) =>
+			start({
+				...options,
+				onData: (data, offset) => {
+					print();
+					void held.then(() => options.onData(data, offset));
+				},
+			}),
+		);
+		const ann = await someone(w, "Ann");
+		await as(w, ann, async (terminals, ctx) => {
+			const opening = terminals.open({ at: here(w), size: { cols: 80, rows: 24 }, command: "echo TYPED" }, ctx);
+			opening.catch(() => {});
+			await printed;
+			await access(w, ann, "read");
+			release();
+			await refused(opening, "forbidden", "noUse");
+		});
 	});
 });
 

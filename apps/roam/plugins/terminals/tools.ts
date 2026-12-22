@@ -29,7 +29,7 @@ import type { CodeModeTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { defineTool, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
 import { usedTerminal } from "./call-line.ts";
 import type { TerminalId } from "./contract.ts";
-import { TerminalName, TerminalTools, type ToolRead, WindowName } from "./own.ts";
+import { TerminalCommand, TerminalName, TerminalTools, type ToolRead, WindowName } from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 import { startAt } from "./start-at.ts";
 import { CaptureAnswer, CloseAnswer, ListAnswer, ReadAnswer } from "./tool-answers.ts";
@@ -90,9 +90,7 @@ function openTool(session: SessionId, locationOf: LocationOf) {
 					"The folder to start in: relative to your working directory, or full; never from `~`.",
 				),
 			),
-			command: opt(
-				described(str({ min: 1, max: 64 * 1024 }), "A command line typed into the shell once it is ready."),
-			),
+			command: opt(described(TerminalCommand, "A command line typed into the shell once it is ready.")),
 			...WAIT_FIELDS,
 		}),
 		structuredOutputSchema: ReadAnswer,
@@ -100,7 +98,13 @@ function openTool(session: SessionId, locationOf: LocationOf) {
 		replay: "safe",
 		execute: async ({ cwd, wait, match, ignoreCase, timeout, ...opened }, api, context) => {
 			const waitFor = toolWait({ wait, match, ignoreCase, timeout }, { until: "quiet", timeoutS: 10 });
-			const location = startAt(hereOf(await locationOf(api.conversationId, context)), cwd);
+			const here = await locationOf(api.conversationId, context);
+			if (here === undefined)
+				throw invalid(
+					"args",
+					"terminals: this conversation works on no machine, so a terminal has nowhere to open",
+				);
+			const location = startAt(here, cwd);
 			const read = await chord(
 				async (ctx) =>
 					(await ctx.get(TerminalTools, { session })).open(
@@ -309,11 +313,4 @@ function readAnswer(read: ToolRead) {
 		structuredOutput: read,
 		details: { terminal: read.terminal, window: read.window },
 	};
-}
-
-/** The calling conversation's location, where its new terminal starts; refused where it works nowhere. */
-function hereOf(location: Location | undefined): Location {
-	if (location === undefined)
-		throw invalid("args", "terminals: this conversation works on no machine, so a terminal has nowhere to open");
-	return location;
 }
