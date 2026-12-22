@@ -47,6 +47,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { topLevel } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ProviderId } from "./contract.ts";
+import type { Rewrites } from "./held-provider.ts";
 
 /**
  * A request as a held provider sent it: its model provider, its model (under the model provider's id, as `Models`
@@ -62,7 +63,15 @@ export type SentRequest = {
 	 * auth was bound; a request that never bound arms no warming. `undefined` for another kind.
 	 */
 	readonly binding: RequestBinding | undefined;
+	/** The plugins' payload rewrites it went through (`PayloadRewrites`' value at the time). */
+	readonly rewrites: Rewrites;
 };
+
+/**
+ * A request as warming keeps it: its rewrites only weakly, so a run never keeps a plugin applied away since alive; a
+ * refresh is sent only through the very same rewrites (`dispatchable`).
+ */
+type KeptRequest = Omit<SentRequest, "rewrites"> & { readonly rewrites: WeakRef<Rewrites> };
 
 /** What a bound request was sent to, once its auth was bound (`at`: the definition's revision and the address). */
 export type RequestBinding = { at?: BoundAt };
@@ -86,12 +95,12 @@ export type WarmingHost = {
 };
 
 /** A request remembered until Durable's hook reads its response: the request, and when it was sent. */
-type Sent = { readonly request: SentRequest; readonly at: number };
+type Sent = { readonly request: KeptRequest; readonly at: number };
 
 /** One conversation's warming: the request it repeats, its entry's times, and its timer. */
 type Run = {
 	readonly conversationId: ConversationId;
-	readonly request: SentRequest;
+	readonly request: KeptRequest;
 	/** The harness the request was answered in: its spend is recorded there, and a refresh is sent only while it is. */
 	readonly harness: Harness;
 	/** The request's prompt size, as the provider reported it. */
@@ -174,16 +183,24 @@ export class CacheWarming {
 	 * lifetime and can be replayed, and the refresh is still wanted now, by that model's prices, in the run's phase (its
 	 * auth, or a model refreshed meanwhile, may have changed any of that); for a bound request (`bound`: its definition's
 	 * revision and the address its fresh auth gives), only to the same definition and address as the request it repeats,
-	 * so an old prompt never goes elsewhere (a sign-in again on another account moves an address with no new revision).
-	 * A query only: the refused refresh answers an error, which ends its run (`#refresh`).
+	 * so an old prompt never goes elsewhere (a sign-in again on another account moves an address with no new revision);
+	 * and only through the same plugins' payload rewrites (`rewrites`) as the request: other rewrites (a plugin applied,
+	 * turned off or on) could change the prompt, and a refresh that misses writes it whole. A query only: the refused
+	 * refresh answers an error, which ends its run (`#refresh`).
 	 */
-	dispatchable(signal: AbortSignal | undefined, model: Model<Api>, bound: BoundAt | undefined): boolean {
+	dispatchable(
+		signal: AbortSignal | undefined,
+		model: Model<Api>,
+		bound: BoundAt | undefined,
+		rewrites: Rewrites,
+	): boolean {
 		const run = signal === undefined ? undefined : this.#refreshing.get(signal);
 		if (run === undefined) return true;
 		const { options, binding } = run.request;
 		return (
 			this.#current(run) &&
 			sameBinding(binding?.at, bound) &&
+			run.request.rewrites.deref() === rewrites &&
 			getPromptCacheTtlMs(model, options) === run.ttlMs &&
 			isCacheWarmingReplayable(model, options) &&
 			this.#wanted(run, run.phase, model)
@@ -192,10 +209,10 @@ export class CacheWarming {
 
 	/**
 	 * Remembers `request` by `stream`'s response: told before Durable reads the response, so its hook finds it. Kept
-	 * without the request's own signal, telemetry and payload hook (a host whose payload hooks rewrite the request gets
-	 * no hits from a refresh: Durable's `beforeProviderRequest` hooks hold the generation's agent; the plugins'
-	 * `PayloadRewrites` are the held provider's, applied to a refresh as it is sent), and without its auth (a refresh
-	 * asks for its own).
+	 * without the request's own signal, telemetry, payload hook and auth (a refresh asks for its own), its rewrites only
+	 * weakly. Its payload hook is Durable's `beforeProviderRequest` hooks, which hold the generation's agent: a host whose
+	 * hooks rewrite the request gets no hits from a refresh. The plugins' `PayloadRewrites` are the held provider's,
+	 * which applies them to a refresh too.
 	 */
 	sent(stream: AssistantMessageEventStream, request: SentRequest): void {
 		const at = Date.now();
@@ -208,7 +225,7 @@ export class CacheWarming {
 			env: _env,
 			...options
 		} = request.options ?? {};
-		const kept = { request: { ...request, options }, at };
+		const kept = { request: { ...request, options, rewrites: new WeakRef(request.rewrites) }, at };
 		void stream.result().then((message) => this.#requests.set(message, kept));
 	}
 

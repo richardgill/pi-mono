@@ -101,7 +101,7 @@ async function open(
 		...modelsSource(() => [model]),
 		code: async () => faux.provider,
 		sent: (stream, request) => warming.sent(stream, request),
-		dispatchable: (signal, model, bound) => warming.dispatchable(signal, model, bound),
+		dispatchable: (signal, model, bound, rewrites) => warming.dispatchable(signal, model, bound, rewrites),
 	});
 	const models = createModels();
 	models.setProvider(provider);

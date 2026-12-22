@@ -33,7 +33,6 @@ import {
 	type Provider,
 	type Reference,
 	reportError,
-	type TableItem,
 	type Watchable,
 	withAbortSignal,
 	withCancel,
@@ -49,8 +48,8 @@ import {
 	type ProviderId,
 	SessionModels,
 } from "./contract.ts";
-import type { ModelProviderRequests, PayloadRewrite } from "./contract.worker.ts";
-import { type Defined, heldProvider, type RequestWarming } from "./held-provider.ts";
+import type { ModelProviderRequests } from "./contract.worker.ts";
+import { type Defined, heldProvider, type RequestWarming, type Rewrites } from "./held-provider.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 
@@ -102,7 +101,7 @@ export class ModelsInUse {
 	readonly #settings: () => SessionSettings | undefined | null;
 	readonly #code: (kind: KindName) => ModelProviderRequests | undefined;
 	readonly #warming: RequestWarming;
-	readonly #rewrites: () => readonly TableItem<PayloadRewrite>[];
+	readonly #rewrites: () => Rewrites;
 	/** `SessionModels`, held by the part's effect (`undefined`: none now). */
 	#held: Attached | undefined;
 	/** The models the settings named during the worker's life, by provider. */
@@ -131,7 +130,7 @@ export class ModelsInUse {
 		settings: () => SessionSettings | undefined | null,
 		code: (kind: KindName) => ModelProviderRequests | undefined,
 		warming: RequestWarming,
-		rewrites: () => readonly TableItem<PayloadRewrite>[],
+		rewrites: () => Rewrites,
 	) {
 		this.#settings = settings;
 		this.#code = code;
@@ -212,7 +211,7 @@ export class ModelsInUse {
 			code: (kind) => this.#load(kind),
 			streams: (api) => this.#streams.of(api),
 			sent: (stream, request) => this.#warming.sent(stream, request),
-			dispatchable: (signal, model, bound) => this.#warming.dispatchable(signal, model, bound),
+			dispatchable: (signal, model, bound, rewrites) => this.#warming.dispatchable(signal, model, bound, rewrites),
 			rewrites: this.#rewrites,
 		});
 		this.#providers.set(held.thing, { ref: held.ref, provider });

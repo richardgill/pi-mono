@@ -40,8 +40,8 @@ import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import { collected } from "../../../test/until.ts";
 import { CacheWarming, type SentRequest } from "../cache-warming.ts";
 import type { ModelProvider, ProviderId } from "../contract.ts";
-import { heldProvider } from "../held-provider.ts";
-import { modelsSource } from "./provider-source.ts";
+import { heldProvider, type Rewrites } from "../held-provider.ts";
+import { modelsSource, NO_REWRITES } from "./provider-source.ts";
 
 /** The model provider's id, as `Models` knows it. */
 const P = "P" as ProviderId;
@@ -167,14 +167,15 @@ afterEach(() => {
 	mock.timers.reset();
 });
 
-/** The request `options` a held provider of `P` sent, answered `message`, then Durable's hook for it. */
+/** The request `options` a held provider of `P` sent through `rewrites`, answered `message`, then Durable's hook for it. */
 async function answered(
 	message: AssistantMessage,
 	options: SimpleStreamOptions = {},
 	provider = P,
 	binding: SentRequest["binding"] = undefined,
+	rewrites: Rewrites = NO_REWRITES,
 ): Promise<void> {
-	const request: SentRequest = { provider, model: MODEL, messages: SENT, options, binding };
+	const request: SentRequest = { provider, model: MODEL, messages: SENT, options, binding, rewrites };
 	w.warming.sent({ result: async () => message } as unknown as AssistantMessageEventStream, request);
 	await settled();
 	await responded(message);
@@ -260,6 +261,7 @@ describe("what warming keeps of Durable's hooks", () => {
 			messages: SENT,
 			options: {},
 			binding: undefined,
+			rewrites: NO_REWRITES,
 		});
 		await settled();
 		const handlers = w.warming.hooks![0]!.handlers as Partial<GenerationHooks>;
@@ -715,13 +717,15 @@ describe("never beside a compaction", () => {
 
 describe("a refresh's dispatch, after its auth", () => {
 	/**
-	 * Refreshes through a real held provider and pi-ai's `Models`: its auth waits for `gate`, its model is `current.model`
-	 * as defined at dispatch, each dispatch is recorded (its time since the start and its model's short tier).
+	 * Refreshes through a real held provider and pi-ai's `Models`, with the plugins' payload rewrites `rewrites`: its auth
+	 * waits for `gate`, its model is `current.model` as defined at dispatch, each dispatch is recorded (its time since the
+	 * start and its model's short tier) with the payload its `onPayload` answers for a body naming the model.
 	 */
-	function throughHeldProvider(beforeCode?: () => void) {
+	function throughHeldProvider(beforeCode?: () => void, rewrites: Rewrites = NO_REWRITES) {
 		const gate = Promise.withResolvers<void>();
 		let waiting = false;
 		const dispatches: { at: number; short: number | undefined }[] = [];
+		const payloads: unknown[] = [];
 		const current = { model: MODEL };
 		const held = {
 			thing: P,
@@ -739,25 +743,27 @@ describe("a refresh's dispatch, after its auth", () => {
 		const faux = fauxProvider({ provider: "recording", models: [{ id: "m" }] });
 		const provider = heldProvider(held, {
 			...modelsSource(() => [current.model]),
+			rewrites: () => rewrites,
 			code: async () => {
 				beforeCode?.();
 				return {
 					...faux.provider,
 					streamSimple: (model, context, options) => {
 						dispatches.push({ at: Date.now() - 1_000_000, short: model.promptCache?.short });
+						payloads.push(options?.onPayload?.({ model: model.id }, model));
 						faux.setResponses([fauxAssistantMessage("ok")]);
 						return faux.provider.streamSimple(model, context, options);
 					},
 				};
 			},
 			sent: (stream, request) => w.warming.sent(stream, request),
-			dispatchable: (signal, model, bound) => w.warming.dispatchable(signal, model, bound),
+			dispatchable: (signal, model, bound, rewrites) => w.warming.dispatchable(signal, model, bound, rewrites),
 		});
 		const models = createModels();
 		models.setProvider(provider);
 		// The harness's `Models` from now on, also for a run armed before.
 		w.models.completeSimple = models.completeSimple.bind(models);
-		return { gate, dispatches, current, waiting: () => waiting };
+		return { gate, dispatches, payloads, current, waiting: () => waiting };
 	}
 
 	for (const child of [true, false])
@@ -826,7 +832,7 @@ describe("a refresh's dispatch, after its auth", () => {
 					},
 				}),
 				sent: (stream, request) => w.warming.sent(stream, request),
-				dispatchable: (signal, model, bound) => w.warming.dispatchable(signal, model, bound),
+				dispatchable: (signal, model, bound, rewrites) => w.warming.dispatchable(signal, model, bound, rewrites),
 			});
 			const models = createModels();
 			models.setProvider(provider);
@@ -837,38 +843,28 @@ describe("a refresh's dispatch, after its auth", () => {
 		});
 	}
 
-	it("sends a refresh with the plugins' payload rewrites, as the request went", async () => {
-		const payloads: unknown[] = [];
-		const held = {
-			thing: P,
-			kind: "test.recording",
-			ref: {
-				info: { value: { providerName: "Recording" } },
-				promptCache: { value: { retention: "short", warm: true } },
-				authorize: async () => ({ auth: { apiKey: "faux" } }),
-			},
-		} as unknown as InterfaceHeld<typeof ModelProvider>;
-		const faux = fauxProvider({ provider: "recording", models: [{ id: "m" }] });
-		const provider = heldProvider(held, {
-			...modelsSource(() => [MODEL]),
-			rewrites: () => [{ plugin: "speed", value: (payload) => ({ ...(payload as object), speed: "fast" }) }],
-			code: async () => ({
-				...faux.provider,
-				streamSimple: (model, context, options) => {
-					payloads.push(options?.onPayload?.({ model: model.id }, model));
-					faux.setResponses([fauxAssistantMessage("ok")]);
-					return faux.provider.streamSimple(model, context, options);
-				},
-			}),
-			sent: (stream, request) => w.warming.sent(stream, request),
-			dispatchable: (signal, model, bound) => w.warming.dispatchable(signal, model, bound),
-		});
-		const models = createModels();
-		models.setProvider(provider);
-		w.models.completeSimple = models.completeSimple.bind(models);
-		await answered(response());
+	/** A plugin's payload rewrite setting a speed tier. */
+	const FAST: Rewrites = [{ plugin: "speed", value: (payload) => ({ ...(payload as object), speed: "fast" }) }];
+
+	it("sends a refresh through the plugins' payload rewrites the request went through", async () => {
+		const { gate, payloads } = throughHeldProvider(undefined, FAST);
+		await answered(response(), {}, P, undefined, FAST);
+		gate.resolve();
 		await after(SHORT_DELAY);
-		assert.deepEqual(await Promise.all(payloads), [{ model: MODEL.id, speed: "fast" }]);
+		assert.deepEqual(
+			await Promise.all(payloads),
+			[{ model: MODEL.id, speed: "fast" }],
+			"the refresh's payload rewritten",
+		);
+	});
+
+	it("sends no refresh once the plugins' payload rewrites changed (a plugin applied anew), and ends the run", async () => {
+		const { gate, dispatches } = throughHeldProvider(undefined, [...FAST]);
+		await answered(response(), {}, P, undefined, FAST);
+		gate.resolve();
+		await after(SHORT_DELAY);
+		assert.deepEqual(dispatches, [], "no refresh through other payload rewrites");
+		assert.equal(w.busy, 0);
 	});
 
 	it("sends an on-time refresh through the held provider", async () => {

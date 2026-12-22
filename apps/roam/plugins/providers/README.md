@@ -55,7 +55,9 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
 **Changing a model request before it is sent** (a provider-specific field such as a speed tier): contribute a
 `PayloadRewrite` to `PayloadRewrites` from a worker facet. It is pi-ai's `onPayload`: it gets the request body in the
 format of `model.api`, as pi-ai built it, and the model as the request code sends it (`api`, `id`, the address in
-`baseUrl`); it answers the body to send, or `undefined` to keep it. It never sees the request's key or headers.
+`baseUrl`) without its headers; it answers a new body to send, or `undefined` to keep it. Treat the body as read only:
+never change it in place. The request's key is in neither; a body field the request code turns into a header
+(Anthropic's `betas`) is the body's.
 
 ```ts
 import { defineFacet } from "@earendil-works/pi-roam/v1";
@@ -63,7 +65,7 @@ import { PayloadRewrites } from "@earendil-works/pi-roam/v1/worker/providers";
 
 export default defineFacet((_host, self) => {
 	self.contribute(PayloadRewrites, (payload, model) => {
-		if (model.api !== "anthropic-messages" || !model.id.startsWith("claude-opus-5")) return undefined;
+		if (model.api !== "anthropic-messages" || model.id !== "claude-opus-5-5") return undefined;
 		return { ...(payload as object), speed: "fast" };
 	});
 });
@@ -73,11 +75,18 @@ export default defineFacet((_host, self) => {
   the request's own `onPayload` (Durable's `beforeProviderRequest` hooks): a conversation's requests, a compaction's
   summary, a prompt cache refresh and other plugins' calls through the harness's `Models`. Image and classifier calls
   don't.
-- **A refresh repeats the request as it went**: only a byte-identical prompt hits the cache, and a refresh goes through
-  the same rewrites. Durable's `beforeProviderRequest` hooks don't reach a refresh (they hold the generation's agent),
+- **A refresh repeats the request**: only an identical prompt hits the cache. A refresh goes only through the same
+  rewrites as its request (a plugin applied, turned off or on since ends the conversation's warming), and a rewrite
+  must answer the same for the same body and model: one that changes its answer (a tier switched in its own settings)
+  makes the next refresh miss and write the whole prompt. Nor may it change the output limit (`max_tokens`): a refresh
+  asks for one token. Durable's `beforeProviderRequest` hooks don't reach a refresh (they hold the generation's agent),
   so a change every request of a model should carry belongs here, not in a hook.
-- **Read at each send**: a plugin applied anew rewrites the next request. A rewrite that throws is reported (the
-  server's log names its plugin) and skipped; the body goes on as the rewrites before it left it.
+- **Cost:** spend is recorded from pi-ai's prices and the provider's usage, not from the body: a tier a rewrite asks
+  for is recorded at its price only where the provider's answer says the tier (OpenAI's `service_tier`). Anthropic's
+  fast mode is recorded at the standard price.
+- **Read as each request is made**: a plugin applied anew rewrites the next request. A rewrite that throws is reported
+  (the server's log names its plugin) and skipped; one still pending when its request is aborted is no longer waited
+  for.
 
 ## For people
 

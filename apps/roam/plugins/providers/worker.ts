@@ -6,8 +6,8 @@
 // warmed keeps the worker alive, and its run ends at once when its provider stops warming or loses Use, or the harness
 // closes.
 // The session's image and classifier models go to other plugins' tools through `TypedModels`, over the same models in
-// use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it. Other plugins'
-// `PayloadRewrites` reach every held provider's chat requests, read at each send.
+// use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it. Payload rewrites:
+// `PayloadRewrites`.
 
 import {
 	BACKGROUND_CONTEXT,

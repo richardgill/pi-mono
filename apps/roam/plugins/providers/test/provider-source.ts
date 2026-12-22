@@ -3,7 +3,10 @@
 // payload rewrites.
 
 import type { Api, Model } from "@earendil-works/pi-roam/v1";
-import type { ProviderSource } from "../held-provider.ts";
+import type { ProviderSource, Rewrites } from "../held-provider.ts";
+
+/** No plugin's payload rewrite: one value, as a registry keeps its value while its contributions are the same. */
+export const NO_REWRITES: Rewrites = [];
 
 /** The definitions a held provider reads, `models` now. */
 export function modelsSource(
@@ -20,6 +23,6 @@ export function modelsSource(
 		streams: (api) => {
 			throw new Error(`no request code for ${api} in this test`);
 		},
-		rewrites: () => [],
+		rewrites: () => NO_REWRITES,
 	};
 }

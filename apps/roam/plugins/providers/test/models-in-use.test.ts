@@ -43,6 +43,7 @@ import {
 	Harness,
 	MemoryStorage,
 	ROOT_CONVERSATION_ID,
+	type StreamOptions,
 	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld, SessionObjects, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -56,11 +57,13 @@ import {
 	type ProviderId,
 	SessionModels,
 } from "../contract.ts";
+import type { Rewrites } from "../held-provider.ts";
 import { ModelsInUse } from "../models-in-use.ts";
 import { ModelProviderAccount, ModelProviderStore, ProviderCatalog } from "../own.server.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "../own.ts";
 import { catalogStandIn } from "./catalog-stand-in.ts";
 import { own } from "./own-ids.ts";
+import { NO_REWRITES } from "./provider-source.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
 const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
@@ -125,7 +128,7 @@ const onTestHost = (give: Context) => withChordHost(s.host, give);
 const UNWARMED = { sent: () => {}, dispatchable: () => true };
 
 /** No plugin rewrites a payload. */
-const NO_REWRITES = () => [];
+const UNREWRITTEN = () => NO_REWRITES;
 
 /** Settings choosing `model` of `provider` for the session. */
 const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
@@ -143,6 +146,8 @@ function recordingCode() {
 	const seen: { provider: string; apiKey: string | undefined }[] = [];
 	/** Each request's model as the transport got it. */
 	const sent: Model<Api>[] = [];
+	/** Each request's payload callback as the transport got it. */
+	const payloads: StreamOptions["onPayload"][] = [];
 	let loads = 0;
 	const provider: Provider = {
 		...faux.provider,
@@ -151,6 +156,7 @@ function recordingCode() {
 		streamSimple: (model, transcript, options) => {
 			seen.push({ provider: model.provider, apiKey: options?.apiKey });
 			sent.push(model);
+			payloads.push(options?.onPayload);
 			faux.setResponses([fauxAssistantMessage("hi")]);
 			return faux.provider.streamSimple(model, transcript, options);
 		},
@@ -158,6 +164,7 @@ function recordingCode() {
 	return {
 		seen,
 		sent,
+		payloads,
 		loads: () => loads,
 		entry: {
 			kind: Anthropic.name,
@@ -181,7 +188,7 @@ describe("the models in use", () => {
 				() => settings,
 				() => code.entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			let refreshes = 0;
 			inUse.listen(() => refreshes++);
@@ -206,7 +213,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -229,6 +236,32 @@ describe("the models in use", () => {
 		});
 	});
 
+	it("sends the session's requests through the plugins' payload rewrites", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const code = recordingCode();
+			const fast: Rewrites = [{ plugin: "speed", value: (payload) => ({ ...(payload as object), speed: "fast" }) }];
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, models[0]!),
+				() => code.entry,
+				UNWARMED,
+				() => fast,
+			);
+			const { context: give, cancel } = withCancel(context);
+			inUse.attach(objectsOf(session), onTestHost(give));
+			await inUse.ready([held], within("the models", context));
+			const registry = createModels();
+			registry.setProvider(inUse.provider(held));
+			const model = registry.getModel(held.thing, models[0]!) as Model<Api>;
+			await registry.completeSimple(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+			assert.deepEqual(
+				await code.payloads[0]?.({ model: models[0] }, code.sent[0]!),
+				{ model: models[0], speed: "fast" },
+				"the session's requests go through the plugins' rewrites",
+			);
+			cancel();
+		});
+	});
+
 	it("refuses the next request once the agents' Use is taken back: its auth is the thing's, at each request", async () => {
 		await withSession(async ({ session, held, models }) => {
 			const code = recordingCode();
@@ -236,7 +269,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -274,7 +307,7 @@ describe("the models in use", () => {
 				() => settings,
 				() => recordingCode().entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -299,7 +332,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			let refreshes = 0;
 			// The harness gives the part again at a refresh, and the new give's `again` listens anew.
@@ -323,7 +356,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, own.model("no-such-model")),
 				() => recordingCode().entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -339,7 +372,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			// Never attached: `SessionModels` never arrives.
 			const { context: bound, cancel } = withCancel(context);
@@ -418,7 +451,7 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 		}),
 		() => undefined,
 		UNWARMED,
-		NO_REWRITES,
+		UNREWRITTEN,
 	);
 	const effect = withCancel(context);
 	inUse.attach(objects, holding(effect.context));
@@ -441,7 +474,7 @@ describe("the models in use of a configured provider", () => {
 				() => choosing(held.thing, model),
 				() => code.entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			const { context: give, cancel } = withCancel(context);
 			try {
@@ -687,7 +720,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
 					UNWARMED,
-					NO_REWRITES,
+					UNREWRITTEN,
 				);
 				const { context: give, cancel } = withCancel(context);
 				try {
@@ -712,7 +745,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
 					UNWARMED,
-					NO_REWRITES,
+					UNREWRITTEN,
 				);
 				const first = withCancel(context);
 				const shortOf = () => inUse.models(held.thing).find(({ id }) => id === model)?.promptCache?.short;
@@ -767,7 +800,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => code.entry,
 					warming,
-					NO_REWRITES,
+					UNREWRITTEN,
 				);
 				const effect = withCancel(context);
 				try {
@@ -865,7 +898,7 @@ describe("a request whose configuration moves while its key resolves", () => {
 					() => choosing(held.thing, model),
 					() => code.entry,
 					UNWARMED,
-					NO_REWRITES,
+					UNREWRITTEN,
 				);
 				inUse.attach(objectsOf(session), onTestHost(give));
 				const registry = createModels();
@@ -935,7 +968,7 @@ async function requesting(chosen: (models: readonly ModelId[]) => ModelId, fn: (
 				() => choosing(held.thing, model),
 				() => code.entry,
 				UNWARMED,
-				NO_REWRITES,
+				UNREWRITTEN,
 			);
 			inUse.attach(objectsOf(session), onTestHost(give));
 			const registry = createModels();

@@ -25,9 +25,8 @@ import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { SentRequest } from "../cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "../compatible-requests.ts";
 import { COMPATIBLE_APIS, type ModelProvider, type PromptCache } from "../contract.ts";
-import type { PayloadRewrite } from "../contract.worker.ts";
-import { type Defined, heldProvider } from "../held-provider.ts";
-import { modelsSource } from "./provider-source.ts";
+import { type Defined, heldProvider, type Rewrites } from "../held-provider.ts";
+import { modelsSource, NO_REWRITES } from "./provider-source.ts";
 
 const faux = fauxProvider({ provider: "recording", models: [{ id: "m" }] });
 
@@ -156,60 +155,75 @@ describe("a held model provider's request", () => {
 });
 
 describe("a chat request's payload", () => {
+	/** The model and options request code `call` got for a request of `model`, with `rewrites` and its own `options`. */
+	const sentWith = async (
+		call: "stream" | "streamSimple",
+		rewrites: Rewrites,
+		options: StreamOptions = {},
+		model: Model<Api> = { ...faux.provider.getModels()[0]!, provider: "P" },
+	) => {
+		const seen: { model: Model<Api>; options: StreamOptions | undefined }[] = [];
+		const code = {
+			...faux.provider,
+			[call]: (sent: Model<Api>, context: never, given: StreamOptions | undefined) => {
+				seen.push({ model: sent, options: given });
+				faux.setResponses([fauxAssistantMessage("ok")]);
+				return faux.provider[call](sent, context, given);
+			},
+		};
+		const provider = heldProvider(held({ apiKey: "test" }), {
+			...modelsSource(() => [model]),
+			rewrites: () => rewrites,
+			code: async () => code,
+			sent: unheard,
+			dispatchable: () => true,
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		const asked = models.getModel("P", model.id)!;
+		await (call === "stream"
+			? models.complete(asked, { messages: HI }, options)
+			: models.completeSimple(asked, { messages: HI }, options));
+		return seen[0]!;
+	};
+
 	/**
-	 * Every plugin's rewrite, in plugin order: one sets a field, one keeps the payload, one throws, one reads the model as
-	 * sent (pi-ai's provider id).
+	 * Every plugin's rewrite, in plugin order: one sets a field, one keeps the payload, one throws, one reads the first's
+	 * field and the model as sent (pi-ai's provider id).
 	 */
-	const rewrites: { plugin: string; value: PayloadRewrite }[] = [
+	const IN_TURN: Rewrites = [
 		{ plugin: "a", value: (payload) => ({ ...(payload as object), speed: "fast" }) },
 		{ plugin: "b", value: () => undefined },
 		{
 			plugin: "c",
 			value: () => {
-				throw new Error("broken");
+				throw new Error("rewrite c broke");
 			},
 		},
 		{
 			plugin: "d",
-			value: async (payload, model) => ({ ...(payload as object), seen: `${model.provider}/${model.id}` }),
+			value: async (payload, model) => ({
+				...(payload as object),
+				seen: `${model.provider}/${model.id} at ${(payload as { speed?: string }).speed}`,
+			}),
 		},
 	];
 
 	for (const call of ["stream", "streamSimple"] as const) {
 		it(`goes through its own onPayload, then every plugin's rewrite in turn, a throwing one reported (${call})`, async () => {
-			const seen: { model: Model<Api>; options: StreamOptions | undefined }[] = [];
-			const code = {
-				...faux.provider,
-				[call]: (model: Model<Api>, context: never, options: StreamOptions | undefined) => {
-					seen.push({ model, options });
-					faux.setResponses([fauxAssistantMessage("ok")]);
-					return faux.provider[call](model, context, options);
-				},
-			};
-			const catalog = { ...faux.provider.getModels()[0]!, provider: "P" };
-			const provider = heldProvider(held({ apiKey: "test" }), {
-				...modelsSource(() => [catalog]),
-				rewrites: () => rewrites,
-				code: async () => code,
-				sent: unheard,
-				dispatchable: () => true,
-			});
-			const models = createModels();
-			models.setProvider(provider);
 			const own = { onPayload: (payload: unknown) => ({ ...(payload as object), own: true }) };
-			const model = models.getModel("P", "m")!;
-			await (call === "stream"
-				? models.complete(model, { messages: HI }, own)
-				: models.completeSimple(model, { messages: HI }, own));
-			const [{ model: sent, options }] = seen as [(typeof seen)[number]];
+			const { model, options } = await sentWith(call, IN_TURN, own);
 			const errors = mock.method(console, "error", () => {});
 			try {
-				const payload = await options!.onPayload!({ model: "m" }, sent);
-				assert.deepEqual(payload, { model: "m", own: true, speed: "fast", seen: "recording/m" });
+				assert.deepEqual(
+					await options!.onPayload!({ model: "m" }, model),
+					{ model: "m", own: true, speed: "fast", seen: "recording/m at fast" },
+					"its own onPayload first, then every rewrite in plugin order",
+				);
 				assert.equal(errors.mock.callCount(), 1);
 				assert.match(
 					String(errors.mock.calls[0]!.arguments[0]),
-					/providers: c's payload rewrite of a m request: .*broken/,
+					/providers: c's payload rewrite of a m request: .*broke/,
 				);
 			} finally {
 				errors.mock.restore();
@@ -217,27 +231,60 @@ describe("a chat request's payload", () => {
 		});
 	}
 
-	it("keeps the request's own onPayload as it is while no plugin rewrites", async () => {
-		let options: SimpleStreamOptions | undefined;
-		const code = {
-			...faux.provider,
-			streamSimple: (model: Model<Api>, context: never, given: SimpleStreamOptions | undefined) => {
-				options = given;
-				faux.setResponses([fauxAssistantMessage("ok")]);
-				return faux.provider.streamSimple(model, context, given);
-			},
-		};
-		const catalog = { ...faux.provider.getModels()[0]!, provider: "P" };
-		const provider = heldProvider(held({ apiKey: "test" }), {
-			...modelsSource(() => [catalog]),
-			code: async () => code,
-			sent: unheard,
-			dispatchable: () => true,
+	const NULLS = [
+		{ name: "its own onPayload's null, past a rewrite keeping it", own: () => null, rewrite: () => undefined },
+		{ name: "a rewrite's null", own: () => undefined, rewrite: () => null },
+	];
+	for (const { name, own, rewrite } of NULLS) {
+		it(`sends ${name}: only undefined keeps a payload, as pi-ai has it`, async () => {
+			const { model, options } = await sentWith("streamSimple", [{ plugin: "a", value: rewrite }], {
+				onPayload: own,
+			});
+			assert.equal(await options!.onPayload!({ model: "m" }, model), null, "a null answer replaces the payload");
 		});
-		const models = createModels();
-		models.setProvider(provider);
+	}
+
+	it("gives a rewrite the model without its headers, the request code the model with them", async () => {
+		let headers: unknown = "unseen";
+		const rewrites: Rewrites = [
+			{
+				plugin: "a",
+				value: (_payload, model) => {
+					headers = model.headers;
+					return undefined;
+				},
+			},
+		];
+		const catalog = { ...faux.provider.getModels()[0]!, provider: "P", headers: { "X-Catalog": "c" } };
+		const { model, options } = await sentWith("streamSimple", rewrites, {}, catalog);
+		await options!.onPayload!({ model: "m" }, model);
+		assert.equal(headers, undefined, "a rewrite sees the model without its headers");
+		assert.deepEqual(model.headers, { "X-Catalog": "c" });
+	});
+
+	it("stops waiting for a rewrite once the request is aborted, calling none after it", async () => {
+		let after = 0;
+		const rewrites: Rewrites = [
+			{ plugin: "a", value: () => new Promise(() => {}) },
+			{
+				plugin: "b",
+				value: () => {
+					after++;
+					return undefined;
+				},
+			},
+		];
+		const controller = new AbortController();
+		const { model, options } = await sentWith("streamSimple", rewrites, { signal: controller.signal });
+		const pending = options!.onPayload!({ model: "m" }, model);
+		controller.abort();
+		await assert.rejects(Promise.resolve(pending));
+		assert.equal(after, 0);
+	});
+
+	it("keeps the request's own onPayload as it is while no plugin rewrites", async () => {
 		const onPayload = () => undefined;
-		await models.completeSimple(models.getModel("P", "m")!, { messages: HI }, { onPayload });
+		const { options } = await sentWith("streamSimple", NO_REWRITES, { onPayload });
 		assert.equal(options?.onPayload, onPayload);
 	});
 });
@@ -287,7 +334,7 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		},
 		sent: unheard,
 		dispatchable: () => true,
-		rewrites: () => [] as { plugin: string; value: PayloadRewrite }[],
+		rewrites: () => NO_REWRITES,
 	});
 
 	it("goes with the definition held, its headers merged once (catalog, auth, request) and the auth's address", async () => {
@@ -361,7 +408,11 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		await models.completeSimple(models.getModel("P", "m")!, { messages: HI });
 		const [{ model, options }] = seen as [(typeof seen)[number]];
 		assert.equal(options?.apiKey, "k");
-		assert.deepEqual(await options?.onPayload?.({ model: "m" }, model), { model: "m", speed: "fast" });
+		assert.deepEqual(
+			await options?.onPayload?.({ model: "m" }, model),
+			{ model: "m", speed: "fast" },
+			"a bound request goes through the plugins' rewrites",
+		);
 	});
 
 	it("is available by its plain status, with no call", async () => {
