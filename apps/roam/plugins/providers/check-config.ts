@@ -4,7 +4,7 @@
 // it names fields and rules, never a value from the configuration.
 
 import { checkValue, type MessageData } from "@earendil-works/pi-roam/v1";
-import { isReference } from "./config-value.ts";
+import { isReference } from "@earendil-works/pi-roam/v1/shell-env";
 import { messages } from "./messages.ts";
 import { FileProvider, type FileProviderValue } from "./models-file-schema.ts";
 import { isCompatibleApi } from "./own.ts";

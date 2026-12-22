@@ -6,6 +6,12 @@
 // on this machine (loopback): a token never travels in clear text. The browser returns to Auth's callback when the
 // page's admitted origin is HTTPS, else to a loopback listener. The authorization server's own words, which may echo
 // what was sent, stay out of failures.
+//
+// A server kept from this Pi's mcp.json signs in with the OAuth client its entry names (`kept-access.ts`). A client
+// registered with a loopback return address (`callbackUrl` or `callbackPort`) always returns there, never to Auth's
+// callback (the authorization server takes no other): Pi listens at that address on its own machine, which a browser on
+// the same machine reaches; a browser elsewhere ends on a page that can't be opened, whose address the person pastes,
+// so the code still reaches Pi and is exchanged here. An entry changed during the sign-in keeps nothing.
 
 import {
 	awaitWithContext,
@@ -23,6 +29,7 @@ import {
 	completeMcpSignIn,
 	listenForLoopbackSignIn,
 	type McpOAuthServerStore,
+	type McpOAuthSettings,
 	type McpOAuthState,
 	McpSignInCancelledError,
 	type OAuthChallenge,
@@ -46,8 +53,11 @@ import { type McpServerId, McpServerKind } from "./contract.ts";
 import { type FileCredential, type FileTarget, type McpCredential, PI_CLIENT, targetKey } from "./credential.ts";
 import { type KeptChallenge, McpFileCredentials } from "./file-credentials.ts";
 import type { McpFilesId } from "./files-kind.ts";
+import { authorizes, fixedReturn, oauthSettings, sameAccess, ValueFailed } from "./kept-access.ts";
 import { messages } from "./messages.ts";
 import { MCP_FILES_FLOW, MCP_FLOW, OAUTH, OAUTH_LOOPBACK } from "./own.ts";
+import { keptHere, McpPiFileKeeper } from "./pi-file.ts";
+import { type KeptAccess, type KeptOAuth, NO_ACCESS } from "./pi-file-config.ts";
 import { McpStore } from "./store.ts";
 
 /** The ways both flows sign in: Pi's own return or a loopback one, the paste always beside it. */
@@ -87,8 +97,13 @@ export function mcpSignInFlow(returns: () => OAuthReturnHandler | undefined): Cr
 			void watch.closed.then(() => gate.abort());
 			try {
 				refuse();
+				const access = await signInAccess(server, ctx);
+				const settings = await oauthSettings(access.oauth, interaction.signal).catch((error: unknown) => {
+					if (error instanceof ValueFailed) throw new Refusal(SECRET_FAILED);
+					throw error;
+				});
 				const challenge = await (await ctx.get(McpConnection, { server })).challenge(ctx);
-				const https = httpsReturn(method, browserOrigin, returns);
+				const https = httpsReturn(method, browserOrigin, returns, access.oauth);
 				// Checked again right before OAuth: the challenge's wait may have let a block in.
 				if (gate.signal.aborted) throw new Refusal(STOPPED);
 				refuse();
@@ -97,10 +112,15 @@ export function mcpSignInFlow(returns: () => OAuthReturnHandler | undefined): Cr
 					notify: (notice) => interaction.notify(notice),
 					prompt: (question) => interaction.prompt(question),
 				};
-				const state = await signIn(url, challengeOf(challenge), gated, https, fetch).catch((error: unknown) => {
-					if (gate.signal.aborted) throw new Refusal(STOPPED);
-					throw failureOf(error, https !== undefined);
-				});
+				const state = await signIn(url, challengeOf(challenge), gated, https, fetch, settings).catch(
+					(error: unknown) => {
+						if (gate.signal.aborted) throw new Refusal(STOPPED);
+						throw failureOf(error, https !== undefined);
+					},
+				);
+				// Its entry changed meanwhile (another client): the tokens are the old client's, so none is kept.
+				const now = await signInAccess(server, ctx).catch(() => undefined);
+				if (now === undefined || !sameAccess(now, access)) throw new Refusal(STOPPED);
 				const credential: McpCredential = { url, state };
 				// pi-mcp's state is JSON (its stores write it as files).
 				return credential as unknown as JsonValue;
@@ -109,6 +129,23 @@ export function mcpSignInFlow(returns: () => OAuthReturnHandler | undefined): Cr
 			}
 		},
 	};
+}
+
+/** Why a sign-in doesn't start when its client secret's command in mcp.json gave none. */
+const SECRET_FAILED = "The command for the OAuth client secret in mcp.json failed. Check it, then sign in again.";
+
+/**
+ * How Pi's server is let in at `server`: Pi's own way, or as its entry in this Pi's mcp.json says; refused while that
+ * entry isn't in force, and for one that sends an `Authorization` header of its own (no sign-in there, as in pi).
+ */
+async function signInAccess(server: McpServerId, ctx: Ctx<PiRoamPrincipal>): Promise<KeptAccess> {
+	if (!keptHere(await (await ctx.get(Things, {})).keptOf({ thing: server }, ctx))) return NO_ACCESS;
+	const access = (await ctx.get(McpPiFileKeeper, {})).access.value[server];
+	if (access === undefined) throw new Refusal("Its entry in mcp.json isn't applied yet. Sign in once it is.");
+	if (authorizes(access)) {
+		throw new Refusal("Its entry in mcp.json sets the Authorization header Pi sends, so Pi doesn't sign in to it.");
+	}
+	return access;
 }
 
 /** Why a sign-in stopped while it ran: its server changed, or device policy held it back. */
@@ -148,8 +185,8 @@ export function mcpFilesSignInFlow(
 			const challenge = await credentials.challenge({ files, key: targetKey(target) }, ctx);
 			const things = await ctx.get(Things, {});
 			const fetch = machineFetch(things, keep, target.workspace, target.machine);
-			const https = httpsReturn(method, browserOrigin, returns);
-			const state = await signIn(target.url, keptChallengeOf(challenge), interaction, https, fetch).catch(
+			const https = httpsReturn(method, browserOrigin, returns, null);
+			const state = await signIn(target.url, keptChallengeOf(challenge), interaction, https, fetch, {}).catch(
 				(error: unknown) => {
 					throw failureOf(error, https !== undefined);
 				},
@@ -161,8 +198,17 @@ export function mcpFilesSignInFlow(
 	};
 }
 
-/** Pi's own return, only on an HTTPS page; a page on this machine signs in through a loopback listener. */
-function httpsReturn(method: string, browserOrigin: string | undefined, returns: () => OAuthReturnHandler | undefined) {
+/**
+ * Pi's own return, only on an HTTPS page and never for a client `oauth` registered with a fixed loopback return; a page
+ * on this machine, or that client, signs in through a loopback listener.
+ */
+export function httpsReturn(
+	method: string,
+	browserOrigin: string | undefined,
+	returns: () => OAuthReturnHandler | undefined,
+	oauth: KeptOAuth | null,
+) {
+	if (fixedReturn(oauth)) return undefined;
 	return method === OAUTH && browserOrigin?.startsWith("https://") === true
 		? { returns, redirectUrl: new URL(OAUTH_CALLBACK_PATH, browserOrigin).href }
 		: undefined;
@@ -203,6 +249,10 @@ function keptChallengeOf({ resourceMetadataUrl, scope, error }: Static<typeof Ke
 	};
 }
 
+/** Why a sign-in to a client with a fixed return address can't listen there. */
+const PORT_TAKEN =
+	"Pi couldn't listen at the return address mcp.json sets (its port is in use on Pi's machine). Try again once it's free.";
+
 /** What the address step says if the browser returns to Pi (HTTPS), or can only open loopback on Pi's own machine. */
 const RETURN_TO_PI =
 	"After signing in, switch back to Pi’s Settings. If the return page doesn't open, copy its address.";
@@ -212,22 +262,30 @@ const RETURN_TO_LOCAL =
 /** The question for that address. */
 const PASTE = "Paste the address your browser ended on.";
 
-/** Starts OAuth and exchanges the response, regardless of how it reached Pi; its requests go through `fetch`. */
+/**
+ * Starts OAuth as the client `settings` say (`{}`: Pi's own) and exchanges the response, regardless of how it reached
+ * Pi; its requests go through `fetch`.
+ */
 async function signIn(
 	url: string,
 	challenge: OAuthChallenge,
 	interaction: CredentialInteraction,
 	https: { readonly returns: () => OAuthReturnHandler | undefined; readonly redirectUrl: string } | undefined,
 	fetch: MachineFetch,
+	settings: McpOAuthSettings,
 ) {
 	const store = memoryStore();
-	const client = { serverUrl: url, store, settings: {}, ...PI_CLIENT };
+	const client = { serverUrl: url, store, settings, ...PI_CLIENT };
 	const target =
 		https ??
 		(await listenForLoopbackSignIn({
 			...client,
 			// The server's own words in a failed return stay out, as on Auth's callback.
 			renderPage: (page) => returnPageHtml(page.ok ? "received" : "failed"),
+		}).catch((error: unknown) => {
+			// A fixed return address's port is the client's: none other will do.
+			if (fixedReturn(settings) && codeOf(error) === "EADDRINUSE") throw new Refusal(PORT_TAKEN);
+			throw error;
 		}));
 	try {
 		const options = { ...client, challenge, redirectUrl: target.redirectUrl, signal: interaction.signal, fetch };
@@ -300,6 +358,11 @@ async function waitForHttps(
 		browser.close();
 		answered.abort();
 	}
+}
+
+/** A Node error's `code` (trust boundary: a listen's error carries it untyped). */
+function codeOf(error: unknown): unknown {
+	return error instanceof Error && "code" in error ? error.code : undefined;
 }
 
 /** A refusal of this flow's own, in words for the person. */

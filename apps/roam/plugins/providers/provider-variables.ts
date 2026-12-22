@@ -12,7 +12,7 @@
 import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { type ConfigState, configFile, type KeptDeclaration } from "@earendil-works/pi-roam/v1/server";
 import { ShellVariableFollowers } from "@earendil-works/pi-roam/v1/server/shell-env";
-import { parseConfigValue, variablesOf } from "./config-value.ts";
+import { parseConfigValue, variablesOf } from "@earendil-works/pi-roam/v1/shell-env";
 import { ModelsFile } from "./models-file.ts";
 import type { ModelsFileValue } from "./models-file-schema.ts";
 import { ModelProviderStore, ModelsKeeper, ProviderVariables } from "./own.server.ts";

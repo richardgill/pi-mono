@@ -50,6 +50,10 @@ export const messages = mcpPlugin.messages({
 		closed: "The server ended the connection.",
 		timedOut: "The server didn't answer in time.",
 		connectFailed: "Pi couldn't connect to the server.",
+		// A server kept from this Pi's mcp.json: its entry's headers and OAuth client secret (`kept-access.ts`).
+		keptPending: "Waiting for its entry in mcp.json to apply.",
+		headerCommandFailed: (header: string) => `The command for its ${header} header in mcp.json failed.`,
+		secretCommandFailed: "The command for its OAuth client secret in mcp.json failed.",
 		signInNeeded: "The server asks you to sign in.",
 		signInAgainNeeded: "The server needs you to sign in again.",
 		signInBrowser: "Sign in in the browser",

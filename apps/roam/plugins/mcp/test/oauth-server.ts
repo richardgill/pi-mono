@@ -5,7 +5,9 @@
 // an access token it issued and has not let run out (`expire`), else 401 with its resource metadata's address.
 // `refuseRefresh` answers every refresh with `invalid_grant`, as a revoked grant. With `metadataAt` its resource
 // metadata is only at that path, which its 401 names (`resource_metadata`). `rejectHttpsRegistration` models a
-// provider that requires a loopback return. `browse` follows the authorization address up to the redirect.
+// provider that requires a loopback return. With `client` it knows only that pre-registered client (its id, secret and
+// one redirect URI) and offers no registration (no `registration_endpoint`, no Client ID Metadata Documents): every
+// exchange and refresh must name it, with its secret. `browse` follows the authorization address up to the redirect.
 
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -24,18 +26,31 @@ export type OAuthMcp = {
 	expire(): void;
 	/** Every refresh is refused from now. */
 	refuseRefresh(): void;
+	/** The authorization addresses' `client_id` and `redirect_uri`, in order. */
+	authorizations(): readonly { readonly client: string; readonly redirect: string }[];
 	close(): Promise<void>;
 };
 
 /** Starts the fake server. */
 export async function oauthMcp(
-	options: { readonly metadataAt?: string; readonly rejectHttpsRegistration?: true } = {},
+	options: {
+		readonly metadataAt?: string;
+		readonly rejectHttpsRegistration?: true;
+		readonly client?: { readonly id: string; readonly secret?: string; readonly redirect: string };
+	} = {},
 ): Promise<OAuthMcp> {
 	const metadataPath = options.metadataAt ?? "/.well-known/oauth-protected-resource/mcp";
 	const state: FakeState = { tools: FIRST_TOOLS };
 	const access = new Set<string>();
 	const refresh = new Set<string>();
 	const clients = new Map<string, ReadonlySet<string>>();
+	const { client: registered } = options;
+	if (registered !== undefined) clients.set(registered.id, new Set([registered.redirect]));
+	const authorizations: { client: string; redirect: string }[] = [];
+	/** Whether a token request's client is the pre-registered one, its secret too (any client without one). */
+	const knownClient = (params: URLSearchParams) =>
+		registered === undefined ||
+		(params.get("client_id") === registered.id && params.get("client_secret") === (registered.secret ?? null));
 	const codes = new Map<string, { client: string; redirect: string; challenge: string }>();
 	let registrationRequests = 0;
 	let authorized = 0;
@@ -60,12 +75,13 @@ export async function oauthMcp(
 					issuer: origin,
 					authorization_endpoint: `${origin}/authorize`,
 					token_endpoint: `${origin}/token`,
-					registration_endpoint: `${origin}/register`,
+					...(registered === undefined ? { registration_endpoint: `${origin}/register` } : {}),
 					response_types_supported: ["code"],
 					code_challenge_methods_supported: ["S256"],
-					token_endpoint_auth_methods_supported: ["none"],
+					token_endpoint_auth_methods_supported: registered === undefined ? ["none"] : ["client_secret_post"],
 				});
 			case "/register": {
+				if (registered !== undefined) return json(response, 404, { error: "not_found" });
 				registrationRequests++;
 				const metadata = JSON.parse(await body(request)) as Record<string, unknown>;
 				const redirects = metadata.redirect_uris;
@@ -85,6 +101,7 @@ export async function oauthMcp(
 				const client = url.searchParams.get("client_id") ?? "";
 				const redirect = url.searchParams.get("redirect_uri") ?? "";
 				const challenge = url.searchParams.get("code_challenge") ?? "";
+				authorizations.push({ client, redirect });
 				const back = URL.parse(redirect);
 				if (back === null || !clients.get(client)?.has(redirect)) {
 					return json(response, 400, { error: "invalid_redirect_uri" });
@@ -110,6 +127,7 @@ export async function oauthMcp(
 						.digest("base64url");
 					if (
 						grant === undefined ||
+						!knownClient(params) ||
 						grant.client !== params.get("client_id") ||
 						grant.redirect !== params.get("redirect_uri") ||
 						grant.challenge !== verifier
@@ -119,7 +137,7 @@ export async function oauthMcp(
 					codes.delete(code);
 					return json(response, 200, issue());
 				}
-				if (refusing || !refresh.delete(params.get("refresh_token") ?? "")) {
+				if (refusing || !knownClient(params) || !refresh.delete(params.get("refresh_token") ?? "")) {
 					return json(response, 400, { error: "invalid_grant" });
 				}
 				refreshes++;
@@ -151,7 +169,8 @@ export async function oauthMcp(
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	return {
 		url: `${origin}/mcp`,
-		registrations: () => clients.size,
+		registrations: () => clients.size - (registered === undefined ? 0 : 1),
+		authorizations: () => authorizations,
 		registrationRequests: () => registrationRequests,
 		exchanges: () => exchanges,
 		refreshes: () => refreshes,

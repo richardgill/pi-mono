@@ -398,7 +398,7 @@ describe("this Pi's mcp.json", () => {
 	it("refuses a stdio entry with a relative folder, and quotes no value of a refused entry", async () => {
 		await write({
 			relative: { command: "/usr/bin/true", cwd: "work/m4rk1" },
-			headers: { url: "https://h.example/mcp?key=m4rk2", headers: { Authorization: "Bearer m4rk3" } },
+			headers: { url: "https://h.example/mcp?key=m4rk2", headers: { Authorization: "Bearer m4rk3$TOKEN" } },
 			flag: { url: "https://f.example/mcp", enabled: "m4rk4" },
 		});
 		const report = await checked();
@@ -425,7 +425,8 @@ describe("this Pi's mcp.json", () => {
 		const report = await checked();
 		assert.equal(recordOf(report, "web")?.status, "applied");
 		assert.equal(recordOf(report, "tool")?.status, "applied");
-		for (const name of ["headers", "env", "flag"]) assert.equal(recordOf(report, name)?.status, "not-applied");
+		assert.equal(recordOf(report, "headers")?.status, "applied", "a header's value kept, never shown");
+		for (const name of ["env", "flag"]) assert.equal(recordOf(report, name)?.status, "not-applied");
 		const pi = report.layers.find(({ layer }) => layer === "pi");
 		assert.deepEqual(
 			pi?.leaves.map(({ at, present }) => [at, present]),

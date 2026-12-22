@@ -149,9 +149,25 @@ if (status === "signIn") await tools.pi__mcp__server__ask_sign_in({ server, why:
   needs signing in again), remove it and the server goes. People can rename, share and sign in to such a server, but
   can't delete or move it, nor change its address in Settings: edit the file. An administrator's entry wins over the
   Pi's of the same name. An entry may hold `url`, or `command`, `args` and a full `cwd` (run on This device);
-  `"enabled": false` turns it off. `headers`, `oauth` and `env` aren't supported in this file yet, and Pi expands no
-  `${NAME}`. `pi-roam config` shows each server's name only; `pi-roam config check` says, without values, why an entry
-  wasn't applied.
+  `"enabled": false` turns it off. A server by address may also hold, as in pi's own mcp.json:
+  - `headers`: sent with each of its requests. A value is written as in `models.json`: a literal (`$$` for a `$`), or
+    `"!command"`, run on Pi's server (in the home folder, 10 s at most) at each connect, its output the value. The
+    values never leave the server, are never stored, and are taken out of a failure's details; a value must be one
+    line. Its requests follow a redirect only within the server's own origin, so a header never reaches another
+    server. An `Authorization` header (any case) replaces signing in: a 401 then is a failure, not "Needs you to sign
+    in".
+  - `oauth`: a client registered at the server's authorization server, for servers that neither register Pi nor take
+    pi's Client ID Metadata Documents: `clientId`, `clientSecret` (a literal or `"!command"`, as a header, run at
+    each sign-in and connect; it needs `clientId`), `scope`,
+    and the loopback return address the client was registered with, `callbackUrl` (`http://localhost:3118/callback`)
+    or `callbackPort`. Sign in then returns there, never to Pi's own address: Pi listens at that address on its own
+    machine, so a browser on that machine finishes by itself; from a browser on another machine (Pi on a server), the
+    page it ends on doesn't open: paste its address into Pi, which exchanges the code on the server.
+
+  `env`, `auth`, `oauth`'s `clientName`, `clientRegistration` and `authServerMetadataUrl` aren't supported in this file
+  yet, and Pi expands no `${NAME}` (nor `$NAME` in a header or client secret: use `"!command"`). A server whose entry
+  isn't applied yet waits rather than connect without its headers. `pi-roam config` shows each server's name only;
+  `pi-roam config check` says, without values, why an entry wasn't applied.
 - **The agents' `mcp.json`** (`~/.config/pi/mcp.json`, and a project's `.pi/mcp.json` behind its switch): read by a
   session's worker on each machine it works on. Its servers are programs or addresses for that session, not things
   (Settings, "mcp.json"). The files are untrusted: credentials (`auth`, `oauth`, `headers`, or in an address), placement
@@ -162,7 +178,11 @@ if (status === "signIn") await tools.pi__mcp__server__ask_sign_in({ server, why:
 // ~/.config/pi/server/<name>/mcp.json
 { "mcpServers": {
   "docs":       { "url": "https://mcp.acme.internal/docs" },
-  "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"], "cwd": "/srv/mcp" }
+  "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"], "cwd": "/srv/mcp" },
+  "gateway":    { "url": "https://gateway.example.com/mcp", "headers": { "Authorization": "!echo Bearer $(get-token)" } },
+  "slack":      { "url": "https://mcp.slack.com/mcp",
+                  "oauth": { "clientId": "<client id>", "clientSecret": "!pass slack/client-secret",
+                             "callbackUrl": "http://localhost:3118/callback" } }
 } }
 ```
 

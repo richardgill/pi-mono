@@ -17,9 +17,9 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { mergeHeaders } from "@earendil-works/pi-roam/v1/server";
-import { parseConfigValue, resolveTemplate, variablesOf } from "./config-value.ts";
+import { runConfigCommand } from "@earendil-works/pi-roam/v1/server/shell-env";
+import { parseConfigValue, resolveTemplate, variablesOf } from "@earendil-works/pi-roam/v1/shell-env";
 import type { KeyProblem, RequestAuth } from "./contract.ts";
-import { runKeyCommand } from "./key-commands.ts";
 import { messages } from "./messages.ts";
 import type { ProviderVariables, StoredHeader } from "./own.server.ts";
 import { problemMessage } from "./own.ts";
@@ -49,7 +49,7 @@ export async function resolveValue(
 ): Promise<ValueOutcome> {
 	const ref = parseConfigValue(text);
 	if (ref.kind === "command") {
-		const run = await runKeyCommand(ref.command, signal);
+		const run = await runConfigCommand(ref.command, signal);
 		switch (run.kind) {
 			case "value":
 				return { kind: "value", value: run.value };

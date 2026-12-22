@@ -159,8 +159,9 @@ export {
 	validateMcpServerConfig,
 } from "@earendil-works/pi-mcp";
 // pi-mcp's OAuth, for the MCP servers that sign in (the mcp plugin): the sign-in's two halves with the loopback address
-// the browser returns to, a server's challenge, the errors a sign-in tells apart, and the auth provider a connection
-// sends and refreshes the stored tokens with.
+// the browser returns to, a server's challenge, the errors a sign-in tells apart, the auth provider a connection
+// sends and refreshes the stored tokens with, and a server's client settings (a pre-registered client of this Pi's
+// mcp.json).
 export {
 	completeMcpSignIn,
 	createMcpAuthProvider,
@@ -169,6 +170,7 @@ export {
 	type McpClientMetadataDocuments,
 	McpOAuthAuthorizationRequiredError,
 	type McpOAuthServerStore,
+	type McpOAuthSettings,
 	type McpOAuthState,
 	McpSignInCancelledError,
 	type OAuthChallenge,

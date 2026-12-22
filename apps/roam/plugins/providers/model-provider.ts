@@ -27,8 +27,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type AttemptId, type FlowName, flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { parseConfigValue, variablesOf } from "@earendil-works/pi-roam/v1/shell-env";
 import { schemaProblem } from "./check-config.ts";
-import { parseConfigValue, variablesOf } from "./config-value.ts";
 import type { ModelProviderType } from "./contract.server.ts";
 import {
 	COMPATIBLE_NAME,

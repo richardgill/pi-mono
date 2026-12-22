@@ -1,12 +1,16 @@
 // This Pi's `mcp.json` entries checked (`pi-file-config.ts`): each row of what an entry may hold (an HTTP server, a
 // stdio one with a full folder, `enabled: false` whatever else the entry holds, `timeout` and `protocol` kept but not
-// applied, `description` ignored) and every refusal (headers, OAuth settings, environment variables, an address with
-// credentials, a variable, a relative folder, a bad `enabled`, a name longer than a key, what pi-mcp or the kind's
-// input refuses), one bad entry keeping the rest; no reason quotes a value.
+// applied, `description` ignored, a server by address's headers and OAuth client kept as written) and every refusal
+// (provider sign-ins, environment variables, the `oauth` fields Pi doesn't apply, headers or `oauth` on a program, a
+// header or client secret reading a variable, an address with credentials, a variable, a relative folder, a bad
+// `enabled`, a name longer than a key, what pi-mcp or the kind's input refuses), one bad entry keeping the rest; no
+// reason quotes a value.
+
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: pi's grammar reads `${NAME}` in plain strings: the cases are those texts.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { layerEntriesOf, type PiFileEntry } from "../pi-file-config.ts";
+import { type KeptAccess, layerEntriesOf, NO_ACCESS, type PiFileEntry } from "../pi-file-config.ts";
 
 /** The entries of `servers`, by name. */
 function entries(servers: Record<string, unknown>): Record<string, PiFileEntry> {
@@ -29,6 +33,7 @@ describe("this Pi's mcp.json entries", () => {
 		assert.deepEqual(got.linear, {
 			kind: "server",
 			input: { transport: { kind: "http", url: "https://mcp.linear.app/mcp" } },
+			access: NO_ACCESS,
 			notApplied: [],
 		});
 		assert.deepEqual(got.bare?.kind === "server" ? got.bare.input : undefined, {
@@ -39,6 +44,33 @@ describe("this Pi's mcp.json entries", () => {
 			transport: { kind: "stdio", command: "npx", args: ["-y", "server"], folder: "/srv/files" },
 		});
 	});
+
+	const accessCases: readonly { readonly name: string; readonly entry: object; readonly access: KeptAccess }[] = [
+		{
+			name: "headers as written: a command, a literal, escapes",
+			entry: { headers: { Authorization: "!echo Bearer $(get-token)", "X-Team": "a$$b" } },
+			access: { headers: { Authorization: "!echo Bearer $(get-token)", "X-Team": "a$$b" }, oauth: null },
+		},
+		{
+			name: "a pre-registered client with its return address",
+			entry: { oauth: { clientId: "c1", callbackUrl: "http://localhost:3118/callback" } },
+			access: { headers: {}, oauth: { clientId: "c1", callbackUrl: "http://localhost:3118/callback" } },
+		},
+		{
+			name: "a client's secret as a command, its port and scope",
+			entry: { oauth: { clientId: "c1", clientSecret: "!pass slack", callbackPort: 3118, scope: "search:read" } },
+			access: {
+				headers: {},
+				oauth: { clientId: "c1", clientSecret: "!pass slack", callbackPort: 3118, scope: "search:read" },
+			},
+		},
+	];
+	for (const { name, entry, access } of accessCases) {
+		it(`keeps how Pi's server is let in: ${name}`, () => {
+			const got = entries({ web: { url: "https://example.com/mcp", ...entry } }).web;
+			assert.deepEqual(got?.kind === "server" ? got.access : undefined, access);
+		});
+	}
 
 	it("keeps `timeout` and `protocol`, noting they aren't applied", () => {
 		const got = entries({ slow: { url: "https://example.com/mcp", timeout: 30, protocol: "auto" } }).slow;
@@ -58,9 +90,24 @@ describe("this Pi's mcp.json entries", () => {
 
 	it("refuses what the kind can't hold, credentials, variables, a relative folder and a name it can't key; the rest is kept", () => {
 		const got = entries({
-			headers: { url: "https://example.com/mcp", headers: { Authorization: "x" } },
-			oauth: { url: "https://example.com/mcp", oauth: { clientId: "c" } },
+			auth: { url: "https://example.com/mcp", auth: { provider: "radius" } },
 			env: { command: "a", env: { A: "b" } },
+			headerVariable: { url: "https://example.com/mcp", headers: { Authorization: "Bearer ${TOKEN}" } },
+			headerDollar: { url: "https://example.com/mcp", headers: { Authorization: "Bearer $TOKEN" } },
+			secretVariable: { url: "https://example.com/mcp", oauth: { clientId: "c", clientSecret: "$SECRET" } },
+			clientName: { url: "https://example.com/mcp", oauth: { clientName: "Pi" } },
+			registration: { url: "https://example.com/mcp", oauth: { clientRegistration: "dcr" } },
+			metadata: { url: "https://example.com/mcp", oauth: { authServerMetadataUrl: "https://example.com/meta" } },
+			remoteReturn: {
+				url: "https://example.com/mcp",
+				oauth: { clientId: "c", callbackUrl: "https://pi.example/cb" },
+			},
+			programHeaders: { command: "a", headers: { A: "b" } },
+			programOAuth: { command: "a", oauth: { clientId: "c" } },
+			emptyClient: { url: "https://example.com/mcp", oauth: { clientId: " " } },
+			secretAlone: { url: "https://example.com/mcp", oauth: { clientSecret: "!pass x" } },
+			headerName: { url: "https://example.com/mcp", headers: { "X Token": "a" } },
+			headerLines: { url: "https://example.com/mcp", headers: { "X-Token": "a\nb" } },
 			userinfo: { url: "https://user:pass@example.com/mcp" },
 			variable: { url: `https://example.com/\${PATH}` },
 			argument: { command: "a", args: [`\${KEY}`] },
@@ -73,8 +120,18 @@ describe("this Pi's mcp.json entries", () => {
 			["x".repeat(201)]: { command: "npx" },
 			kept: { url: "https://example.com/mcp" },
 		});
-		for (const name of ["headers", "oauth", "env"])
-			assert.match(reason(got[name]), /aren't supported in this Pi's mcp.json yet/);
+		for (const name of ["auth", "env"]) assert.match(reason(got[name]), /aren't supported in this Pi's mcp.json yet/);
+		for (const name of ["headerVariable", "headerDollar", "secretVariable"])
+			assert.match(reason(got[name]), /reads a variable/, name);
+		for (const name of ["clientName", "registration", "metadata"])
+			assert.match(reason(got[name]), /^"oauth\.\w+" isn't supported in this Pi's mcp.json yet$/, name);
+		assert.match(reason(got.remoteReturn), /callbackUrl must be an http URI on localhost/, "pi-mcp's own check");
+		assert.equal(reason(got.emptyClient), "oauth.clientId must not be empty");
+		assert.equal(reason(got.secretAlone), "oauth.clientSecret needs oauth.clientId");
+		assert.match(reason(got.headerName), /header's name isn't one a request can carry/);
+		assert.match(reason(got.headerLines), /header's value isn't one line/);
+		for (const name of ["programHeaders", "programOAuth"])
+			assert.match(reason(got[name]), /apply only to a server with "url"/, name);
 		assert.match(reason(got.userinfo), /carries credentials/);
 		for (const name of ["variable", "argument"]) assert.match(reason(got[name]), /expands no variables/);
 		for (const name of ["relative", "home"]) assert.match(reason(got[name]), /full path/);
@@ -95,7 +152,7 @@ describe("this Pi's mcp.json entries", () => {
 			c: { command: `/opt/m4rk4/\${BIN}` },
 			d: { command: "a", args: [`--key=m4rk5\${KEY}`] },
 			e: { command: "a", cwd: "m4rk6/work" },
-			f: { url: "https://example.com/mcp", headers: { Authorization: "Bearer m4rk7" } },
+			f: { url: "https://example.com/mcp", headers: { Authorization: "Bearer m4rk7$TOKEN" } },
 			g: { command: "a", env: { TOKEN: "m4rk8" } },
 			h: { url: "https://example.com/mcp", enabled: "m4rk9" },
 			i: { url: `https://example.com/${"m4rk0".repeat(500)}` },

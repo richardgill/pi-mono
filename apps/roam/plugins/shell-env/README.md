@@ -11,8 +11,13 @@ agents or people to call.
   `ShellVariableFollowers`) and tells each follower a variable's value when it is first read and whenever it changes,
   and when values can't be trusted (a read failed) or can again.
 - **The program runner** (`runProgram`, server only): how server code runs a program whose output it reads (the login
-  shell here, the model providers' `"!command"` key values): its input closed, its output bounded, killed at its
-  deadline with everything it started (on Windows, the program alone).
+  shell here, configured values' commands): its input closed, its output bounded, killed at its deadline with
+  everything it started (on Windows, the program alone).
+- **Configured values** as pi's `models.json` and `mcp.json` write a key, a header value or a client secret: their
+  grammar (`parseConfigValue`, `variablesOf`, `resolveTemplate`, every host: `"!command"`, or text where `$NAME` and
+  `${NAME}` read a variable, `$$` and `$!` a literal `$` and `!`) and their command (`runConfigCommand`, server only:
+  `/bin/sh -c`, in the server user's home folder, 10 seconds and 64 KiB at most, its output trimmed, run once per use).
+  The model providers' keys and headers and this Pi's mcp.json's headers and client secrets use them.
 - Its one follower today is the providers plugin: the variables named by owners' key and header values and by the
   `models.json` entries in force.
 
@@ -41,4 +46,4 @@ agents or people to call.
 
 `pi:target-api` ("The interfaces and their kinds: model providers, models.json", in "7. Interfaces: one contract, many
 kinds": the model providers' key values and the shell environment). Related plugins: `pi.providers` (its follower; key
-values `"$NAME"` and `"!command"`).
+values `"$NAME"` and `"!command"`), `pi.mcp` (this Pi's mcp.json's `"!command"` headers and client secrets).

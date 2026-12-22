@@ -56,9 +56,9 @@ import {
 import { configFile, ServerRuntime, staleConfig } from "@earendil-works/pi-roam/v1/server";
 import { saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
 import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
+import { isReference, parseConfigValue, variablesOf } from "@earendil-works/pi-roam/v1/shell-env";
 import { AccountCatalog } from "./catalog-models.ts";
 import { type CheckKind, checkConfig } from "./check-config.ts";
-import { isReference, parseConfigValue, variablesOf } from "./config-value.ts";
 import { type CredentialRow, ModelProviderTypes } from "./contract.server.ts";
 import {
 	COMPATIBLE_TYPE,

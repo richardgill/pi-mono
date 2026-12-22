@@ -2,10 +2,11 @@
 // message answered as JSON, a notification with 202; no GET stream (405). `refuse(status)` makes it answer every
 // request with that status instead (401 with a `WWW-Authenticate`, as a server asking for a sign-in), `refuse(0)`
 // answers again. `stallListing` holds every `tools/list` answer until its release. `connects` counts the connects it
-// answered (`initialize`). `requireBearer` answers only a request with that bearer token. Without tools
+// answered (`initialize`). `requireBearer` answers only a request with that bearer token; `headers` keeps every
+// request's headers. Without tools
 // (`withoutTools`) it offers prompts only; `more` lists more tools.
 
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type FakeState, type FakeTool, FIRST_TOOLS, respond } from "./fake-tools.ts";
 
@@ -19,6 +20,8 @@ export type HttpMcp = {
 	requireBearer(token: string | undefined): void;
 	/** The `Authorization` headers requests carried, in order. */
 	authorizations(): readonly string[];
+	/** Every request's headers, in order. */
+	headers(): readonly IncomingHttpHeaders[];
 	close(): Promise<void>;
 };
 
@@ -34,8 +37,10 @@ export async function httpMcp(
 	let stalled: Promise<void> | undefined;
 	let bearer: string | undefined;
 	const authorizations: string[] = [];
+	const headers: IncomingHttpHeaders[] = [];
 	let connects = 0;
 	const server = createServer((request, response) => {
+		headers.push(request.headers);
 		if (request.headers.authorization !== undefined) authorizations.push(request.headers.authorization);
 		if (bearer !== undefined && request.headers.authorization !== `Bearer ${bearer}`) {
 			response.writeHead(401, { "www-authenticate": 'Bearer realm="fake"' }).end("refused");
@@ -70,6 +75,7 @@ export async function httpMcp(
 			refusing = status;
 		},
 		authorizations: () => authorizations,
+		headers: () => headers,
 		requireBearer: (token) => {
 			bearer = token;
 		},

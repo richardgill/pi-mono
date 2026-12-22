@@ -2581,7 +2581,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the mcp keeper's declarations reach KeptDeclarations",
 		file: "plugins/mcp/pi-file.ts",
-		find: "self.contribute(KeptDeclarations, kept.declarations);",
+		find: "self.contribute(KeptDeclarations, self.get(McpPiFileKeeper, {}).declarations);",
 		replace: "",
 		tests: ["plugins/mcp/test/pi-file.test.ts"],
 		fails: "applied under make: listed",

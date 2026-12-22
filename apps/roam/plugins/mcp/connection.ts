@@ -11,6 +11,10 @@
 // sign-in to change. A sign-in of its own refreshes its access token when it runs out (the rotated tokens written back
 // to Secrets); a 401 that no refresh satisfies waits for a sign-in (or `reconnect`).
 //
+// A server kept from this Pi's mcp.json is let in as its entry in force says (`kept-access.ts`): its headers resolved at
+// each attempt, its sign-in refreshed with its OAuth client. An attempt waits while the entry isn't in force; another
+// access in force starts it over.
+//
 // An attempt that ends closes its client and waits for a connect still under way, so a program never outlives its
 // attempt. Status and tools live in memory: a restart lists them again.
 //
@@ -68,14 +72,26 @@ import {
 	StreamableHttpTransport,
 	ThingBlocks,
 	type ThingRuns,
+	Things,
 } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { type McpSignInSource, McpSignInSources } from "./contract.server.ts";
-import { McpServerId, McpServerKind, McpStatus, McpTool, McpToolCall } from "./contract.ts";
+import { McpServerId, McpServerKind, McpStatus, McpTool, McpToolCall, type McpTransport } from "./contract.ts";
 import { PI_CLIENT, SecretOAuthStore } from "./credential.ts";
+import {
+	authorizes,
+	oauthSettings,
+	redacted,
+	resolvedHeaders,
+	sameAccess,
+	sameOriginFetch,
+	ValueFailed,
+} from "./kept-access.ts";
 import { FIRST_PAUSE_MS, followTools, type ListedTool, type Listing, owned, pauseAfter } from "./mcp-session.ts";
 import { messages } from "./messages.ts";
 import { changed, runsOfTransport, sameTransport, statusProblem } from "./own.ts";
+import { keptHere, McpPiFileKeeper } from "./pi-file.ts";
+import { type KeptAccess, NO_ACCESS } from "./pi-file-config.ts";
 import { mcpPlugin } from "./plugin.ts";
 import { closedProblem, type McpErrors, problemOf } from "./problems.ts";
 import { McpSignIns } from "./sign-ins.ts";
@@ -120,6 +136,13 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 		const sources = self.registry(McpSignInSources);
 		const blocks = self.get(ThingBlocks, { thing: server, kind: McpServerKind.name });
 		const signIns = self.get(McpSignIns, {});
+		const things = self.get(Things, {});
+		const keeper = self.get(McpPiFileKeeper, {});
+		// Kept from its first commit and never unmarked: read once, before the object is live.
+		const kept = self.open(
+			async (context) => keptHere(await things.keptOf({ thing: server }, context)),
+			() => {},
+		);
 		const parts = {
 			server,
 			secrets,
@@ -133,6 +156,8 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 			instructions,
 			home: () => runtime.value.home,
 			judged: blocks.judged,
+			kept: () => kept.value,
+			access: keeper.access,
 		};
 		const attempts = new Attempts(parts);
 		self.on(store.servers.at(server), ({ value }) => attempts.follow(value));
@@ -140,6 +165,8 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 		self.on(sources, () => attempts.sourcesChanged());
 		// The policy's judgement changed: the running attempt judged again.
 		self.on(blocks.judged, () => attempts.judgedChanged());
+		// This Pi's mcp.json changed: a kept server let in another way starts over.
+		self.on(keeper.access, () => attempts.accessChanged());
 		self.onLive((ctx) => attempts.run(ctx));
 		return {
 			// A native writable becomes state through a derive (state carries Chord's ops).
@@ -201,6 +228,8 @@ type Stored = StoredServer["transport"];
 type Opened = {
 	readonly transport: ClientTransport;
 	readonly stderr: () => string;
+	/** The configured header values it sends, taken out of its failures' details. */
+	readonly secrets: readonly string[];
 	readonly settled: () => Promise<void>;
 };
 
@@ -226,6 +255,10 @@ type Parts = {
 	readonly follow: (context: Context) => Promise<unknown>;
 	/** The servers whose last move device policy refused, with why (`McpSignIns.refusedMoves`). */
 	readonly refusedMoves: NativeWatchable<Readonly<Record<string, Problem>>>;
+	/** Whether the server is kept from this Pi's mcp.json. */
+	readonly kept: () => boolean;
+	/** How Pi's server is let in at each kept server whose entry is in force, by id (`McpPiFileKeeper.access`). */
+	readonly access: { readonly value: Readonly<Record<string, KeptAccess>> };
 };
 
 /** A connection calls may use: its client, and the check a failed call asks for. */
@@ -258,6 +291,8 @@ class Attempts {
 	#challenge: OAuthChallenge = {};
 	/** What the attempt under way runs, as it captured it (none between attempts). */
 	#captured: ThingRuns | undefined = undefined;
+	/** How the attempt under way (or the one waiting for its entry, `undefined`) is let in at the server. */
+	#access: KeptAccess | undefined = undefined;
 
 	constructor(parts: Parts) {
 		this.#parts = parts;
@@ -306,6 +341,27 @@ class Attempts {
 	judgedChanged(): void {
 		const captured = this.#captured;
 		if (captured === undefined || runBlock(this.#parts.judged.value, captured) !== undefined) this.restart();
+	}
+
+	/**
+	 * After this Pi's mcp.json changed: a kept server let in another way than its attempt starts over. An entry only
+	 * withdrawn (being prepared again, its layer unreadable) leaves a running attempt as it is; one waiting for its
+	 * entry starts once it is in force. A removed entry removes the thing, which ends the connection.
+	 */
+	accessChanged(): void {
+		if (!this.#parts.kept()) return;
+		const now = this.#parts.access.value[this.#parts.server];
+		if (now === undefined) return;
+		const before = this.#access;
+		if (before === undefined || !sameAccess(now, before)) this.restart();
+	}
+
+	/**
+	 * How the server is let in now: as its entry says for a kept one (`undefined` while its entry isn't in force), else
+	 * Pi's own way.
+	 */
+	#accessNow(): KeptAccess | undefined {
+		return this.#parts.kept() ? this.#parts.access.value[this.#parts.server] : NO_ACCESS;
 	}
 
 	/** Throws (`forbidden`) unless the policy lets the attempt that captured `captured` run now. */
@@ -366,6 +422,17 @@ class Attempts {
 			return FIRST_PAUSE_MS;
 		}
 		if (await this.#moved(transport, context)) return FIRST_PAUSE_MS;
+		const access = this.#accessNow();
+		this.#access = access;
+		if (access === undefined) {
+			// A kept server whose entry isn't in force: never reached without its headers; the keeper's next pass ends this.
+			this.#parts.status.set({
+				kind: "connecting",
+				problem: { message: messages.message("keptPending"), details: "" },
+			});
+			await untilAborted(context);
+			return FIRST_PAUSE_MS;
+		}
 		const captured = runsOfTransport(transport);
 		const denied = runBlock(this.#parts.judged.value, captured);
 		if (denied !== undefined) {
@@ -391,7 +458,7 @@ class Attempts {
 		let lasted = 0;
 		let outcome: Outcome;
 		try {
-			opened = this.#open(transport, context);
+			opened = await this.#open(transport, access, context);
 			client = new McpClient(CLIENT);
 			this.#admit(captured);
 			connecting = owned(client.connect(opened.transport));
@@ -421,23 +488,20 @@ class Attempts {
 		if (outcome.kind === "failed" && outcome.error instanceof McpAuthRequiredError) {
 			this.#challenge = parseWwwAuthenticate(outcome.error.wwwAuthenticate);
 		}
-		if (outcome.kind === "failed" && asksSignIn(outcome.error)) {
+		if (outcome.kind === "failed" && asksSignIn(outcome.error) && !authorizes(access)) {
 			if (await this.#moved(transport, context)) return FIRST_PAUSE_MS;
 			const message =
 				this.#source !== ""
 					? (source?.signedOut ?? messages.message("sourceGoneProblem"))
 					: messages.message(this.#token === "" ? "signInNeeded" : "signInAgainNeeded");
-			status.set({ kind: "signIn", problem: { message, details: wordsOf(outcome.error) } });
+			const problem = { message, details: wordsOf(outcome.error) };
+			status.set({ kind: "signIn", problem: redacted(problem, opened?.secrets ?? []) });
 			// A source's sign-in changing ends the wait (its watch above); a sign-in of the server's own, a restart.
 			await untilAborted(context);
 			return FIRST_PAUSE_MS;
 		}
-		const stderr = opened?.stderr() ?? "";
-		const problem =
-			outcome.kind === "failed"
-				? problemOf(outcome.error, transport.kind, stderr, SERVER_ERRORS)
-				: closedProblem(stderr);
-		status.set({ kind: "failed", problem });
+		const problem = problemAfter(outcome, transport.kind, opened?.stderr() ?? "");
+		status.set({ kind: "failed", problem: redacted(problem, opened?.secrets ?? []) });
 		// Ended early (`reconnect`, a new transport, the object's end): the next attempt starts at once.
 		return pauseAfter(lasted, pause, context);
 	}
@@ -490,14 +554,26 @@ class Attempts {
 	}
 
 	/**
-	 * A transport for one connect to `transport`: over HTTP, with the sign-in's tokens when there is one (its store
-	 * writing Secrets under a context of its own: a refresh the attempt's end interrupts still saves, and the attempt
-	 * waits for it); a program started in its folder, else in This device's home.
+	 * A transport for one connect to `transport`, let in as `access` says: over HTTP, with its headers resolved and the
+	 * sign-in's tokens when there is one (its store writing Secrets under a context of its own: a refresh the attempt's
+	 * end interrupts still saves, and the attempt waits for it); a program started in its folder, else in This device's
+	 * home.
 	 */
-	#open(transport: NonNullable<Stored>, context: Context): Opened {
+	async #open(transport: NonNullable<Stored>, access: KeptAccess, context: Context): Promise<Opened> {
 		switch (transport.kind) {
 			case "http": {
 				const { url } = transport;
+				const signal = context.abortSignal ?? NEVER;
+				const headers = await resolvedHeaders(access, signal);
+				const sent = Object.values(headers);
+				const fetch = sent.length === 0 ? undefined : sameOriginFetch(url);
+				const http = (authProvider?: HttpAuth) =>
+					new StreamableHttpTransport({
+						url,
+						headers,
+						...(fetch === undefined ? {} : { fetch }),
+						...(authProvider === undefined ? {} : { authProvider }),
+					});
 				if (this.#source !== "") {
 					// The source's token, fresh at each request, only while the source signs in at this very address; none
 					// (signed out, moved, the source gone) is a 401's sign-in.
@@ -506,28 +582,27 @@ class Attempts {
 						return source?.url() === url ? source.token(context) : undefined;
 					};
 					const authProvider = { token };
-					return {
-						transport: new StreamableHttpTransport({ url, authProvider }),
-						stderr: NO_OUTPUT,
-						settled: NONE,
-					};
+					return { transport: http(authProvider), stderr: NO_OUTPUT, secrets: sent, settled: NONE };
 				}
-				if (this.#token === "")
-					return { transport: new StreamableHttpTransport({ url }), stderr: NO_OUTPUT, settled: NONE };
+				if (this.#token === "" || authorizes(access))
+					return { transport: http(), stderr: NO_OUTPUT, secrets: sent, settled: NONE };
 				const { secrets, server } = this.#parts;
 				this.#credential ??= new SecretOAuthStore(secrets, server, this.#token, BACKGROUND_CONTEXT);
+				// Its refreshes use the client it signed in with: the entry's, its secret resolved once per attempt.
+				const settings = await oauthSettings(access.oauth, signal);
 				const authProvider = createMcpAuthProvider({
 					serverUrl: url,
 					store: this.#credential,
-					settings: () => ({}),
+					settings: () => settings,
 					...PI_CLIENT,
 					onChallenge: (challenge) => {
 						this.#challenge = challenge;
 					},
 				});
 				return {
-					transport: new StreamableHttpTransport({ url, authProvider }),
+					transport: http(authProvider),
 					stderr: NO_OUTPUT,
+					secrets: sent,
 					settled: () => authProvider.settled(),
 				};
 			}
@@ -538,10 +613,23 @@ class Attempts {
 					cwd: transport.folder ?? this.#parts.home(),
 					maxStderrBytes: STDERR_BYTES,
 				});
-				return { transport: stdio, stderr: () => stdio.stderr, settled: NONE };
+				return { transport: stdio, stderr: () => stdio.stderr, secrets: [], settled: NONE };
 			}
 		}
 	}
+}
+
+/** What an HTTP transport sends its requests' tokens with. */
+type HttpAuth = NonNullable<ConstructorParameters<typeof StreamableHttpTransport>[0]["authProvider"]>;
+
+/** A signal that never ends, for a context without one (an attempt's always has one: its cancel's). */
+const NEVER = new AbortController().signal;
+
+/** The problem after an attempt's `outcome` over a transport of `kind`, whose program wrote `stderr`. */
+function problemAfter(outcome: Outcome, kind: McpTransport["kind"], stderr: string): Problem {
+	if (outcome.kind === "ended") return closedProblem(stderr);
+	if (outcome.error instanceof ValueFailed) return outcome.error.problem;
+	return problemOf(outcome.error, kind, stderr, SERVER_ERRORS);
 }
 
 /** Whether `a` and `b` are the same stored transport (none, or the same one field by field). */

@@ -5,25 +5,36 @@
 // id, roles and shares: its transport changes through `McpSignIns.setTransport`, the one writer, fenced by the file's
 // generation (another address needs signing in again); the thing's name stays as people renamed it. Reasons never quote
 // a value.
+//
+// The keeper is an object of its own (`McpPiFileKeeper`): a kept server's connection and sign-in read how Pi's server is
+// let in there (`access`, `kept-access.ts`) from the entry in force and applied, as the newest state holds it.
 
 import {
+	arr,
 	type Context,
 	type Ctx,
 	contribute,
 	type FacetHost,
 	isChordError,
 	type JsonValue,
+	map,
 	type PiRoamPrincipal,
 	pathParts,
 	type Static,
+	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import {
+	type ConfigState,
+	configFile,
+	KeptDeclaration,
 	KeptDeclarations,
 	type KeptEntry,
+	type KeptFrom,
 	keepThingsFrom,
 	keptEntry,
+	keyedThingId,
 	type LayerEntry,
 	type LayerValue,
 	OneThing,
@@ -31,7 +42,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { McpServerKind, type McpTransport } from "./contract.ts";
 import { McpFile, type McpFileSchema, placedTransport } from "./own.server.ts";
-import { layerEntriesOf, type PiFileEntry } from "./pi-file-config.ts";
+import { entryOf, KeptAccess, layerEntriesOf, type PiFileEntry } from "./pi-file-config.ts";
 import { mcpPlugin } from "./plugin.ts";
 import { McpSignIns } from "./sign-ins.ts";
 
@@ -47,9 +58,20 @@ const BY = { kind: "plugin", plugin: mcpPlugin.name } as const;
 /** This machine's path system: a stdio folder must be a full path in it (This device is this machine). */
 const SYSTEM = process.platform === "win32" ? "windows" : "posix";
 
+/**
+ * The keeper of this Pi's and its administrator's mcp.json (the file's head): the declarations in force (for policy to
+ * judge), and how Pi's server is let in at each kept server whose entry is in force and applied (`access`, by server
+ * id). Server code of this plugin only.
+ */
+export const McpPiFileKeeper = mcpPlugin.local("pi-file-keeper", {
+	version: 1,
+	params: {},
+	members: { declarations: arr(KeptDeclaration), access: map(KeptAccess) },
+});
+
 /** Keeps this Pi's and its administrator's mcp.json servers in step, for the host's life (the file's head). */
 export function serveMcpPiFile(host: FacetHost<PiRoamPrincipal>): void {
-	contribute(host, mcpPlugin.id("keeper"), (self) => {
+	host.serve(McpPiFileKeeper, (_params, self) => {
 		const signIns = self.get(McpSignIns, {});
 		const things = self.get(Things, {});
 		// This Device's seeded id (`""` on a fresh Pi until it is made): a stdio folder needs it placed.
@@ -118,9 +140,54 @@ export function serveMcpPiFile(host: FacetHost<PiRoamPrincipal>): void {
 				return entries;
 			},
 		});
-		// Policy judges kept makes by the keeper's declarations (`make: "listed"`: the administrator's own entries).
-		self.contribute(KeptDeclarations, kept.declarations);
+		const state = self.follow(configFile(self, McpFile).attach);
+		// The Pi's id, read once before the object is live: a kept server's id is keyed in it.
+		const pi = self.open(
+			(context) => things.pi({}, context),
+			() => {},
+		);
+		return {
+			declarations: kept.declarations,
+			access: self.derive([state, kept.settled, kept.declarations], ([now, settled, declarations]) =>
+				accessByServer(now, settled, declarations, pi.value),
+			),
+		};
 	});
+	// Policy judges kept makes by the keeper's declarations (`make: "listed"`: the administrator's own entries).
+	contribute(host, mcpPlugin.id("kept-declarations"), (self) => {
+		self.contribute(KeptDeclarations, self.get(McpPiFileKeeper, {}).declarations);
+	});
+}
+
+/**
+ * How Pi's server is let in at each kept server in the Pi `pi` whose entry is in force and applied (`settled`), by
+ * server id: its entry at its declaration's layer in state `now`, checked again (pure: the keeper checked the same
+ * entry before it declared it).
+ */
+function accessByServer(
+	now: ConfigState<McpFileValue, McpFileValue>,
+	settled: readonly ThingId[],
+	declarations: readonly KeptDeclaration[],
+	pi: WorkspaceId,
+): Record<string, KeptAccess> {
+	const applied = new Set(settled);
+	const access: Record<string, KeptAccess> = {};
+	for (const { kind, key, layer } of declarations) {
+		const thing = keyedThingId(pi, { kind: "keyed", thingKind: kind, key });
+		if (!applied.has(thing) || (layer !== "admin" && layer !== "pi")) continue;
+		const read = now.layers[layer];
+		if (read.kind !== "read") continue;
+		const raw = rawOf(read.value);
+		if (!Object.hasOwn(raw, key)) continue;
+		const entry = entryOf(key, raw[key]!);
+		if (entry.kind === "server") access[thing] = entry.access;
+	}
+	return access;
+}
+
+/** Whether a thing kept as `kept` says (`Things.keptOf`) is kept by this plugin from this Pi's mcp.json. */
+export function keptHere(kept: KeptFrom | null): boolean {
+	return kept?.keeper === mcpPlugin.name && kept.file === McpFile.name;
 }
 
 /** A layer's raw entries by name. */

@@ -1,8 +1,8 @@
-// pi's grammar of a configured value (a key or a header value in models.json, an owner's key value in the app): a
-// leading `!` makes the rest a command whose output is the value; otherwise the text is a template where `$NAME` and
-// `${NAME}` read a variable, `$$` is a literal `$` and `$!` a literal `!`. Pure: the variables and commands are read
-// by the caller (`provider-variables.ts`, `key-commands.ts`). Only a file's entries and an owner's values are parsed;
-// what anyone else types in the app is a literal.
+// pi's grammar of a configured value (a key or a header value in models.json, an owner's key value in the app, a header
+// value or an OAuth client secret in this Pi's mcp.json): a leading `!` makes the rest a command whose output is the
+// value; otherwise the text is a template where `$NAME` and `${NAME}` read a variable, `$$` is a literal `$` and `$!` a
+// literal `!`. Pure: the variables and commands are read by the caller (the providers' variables, `config-command.ts`).
+// Only a file's entries and an owner's values are parsed; what anyone else types in the app is a literal.
 
 /** One part of a template: literal text, or a variable read when the value is used. */
 export type TemplatePart =
