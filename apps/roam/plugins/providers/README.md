@@ -79,10 +79,11 @@ export default defineFacet((_host, self) => {
   summary, a prompt cache refresh and other plugins' calls through the harness's `Models`. Image and classifier calls
   don't.
 - **What a request is for** (`request.purpose`): `conversation`, a turn of one of the session's conversations (its
-  agents' and subagents', retries included); `refresh`, a prompt cache refresh repeating one; `compaction`, the summary
-  of a conversation's compaction (manual or automatic); `other`, any other call through the harness's `Models` (another
-  plugin's tool). A compaction resumed after the worker restarted is `other`: its summary can't be told from such a
-  call then. `request.session` is the session whose worker sends the request.
+  agents' and subagents', retries included); `refresh`, a prompt cache refresh repeating one; `compaction`, Durable's
+  summary of a conversation's compaction (manual or automatic, resumed or retried); `other`, any other call through the
+  harness's `Models` (another plugin's tool, or its own summary for a compaction). Two edges: a call shaped as Durable's
+  summary while that conversation's compaction runs is `compaction` too, and a turn sent while the providers plugin is
+  applied anew may be `other`. `request.session` is the session whose worker sends the request.
 - **A refresh repeats the request**: only an identical prompt hits the cache. Rewrite a `refresh` as the
   `conversation` turn it repeats. A refresh goes only through the same
   rewrites as its request (a plugin applied, turned off or on since ends the conversation's warming), and a rewrite

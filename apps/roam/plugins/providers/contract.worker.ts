@@ -64,9 +64,11 @@ export type PayloadRequest = {
 /**
  * Why a request is sent: `conversation`, a turn of one of the session's conversations (its agents' and subagents'
  * requests, retries included); `refresh`, a prompt cache refresh repeating one, which a rewrite treats as that turn so
- * the cache is hit; `compaction`, the summary of a conversation's compaction (manual or automatic); `other`, anything
- * else (another plugin's call through the harness's `Models`), and also a compaction resumed after the worker
- * restarted, whose summary can't be told from such a call.
+ * the cache is hit; `compaction`, Durable's summary of a conversation's compaction (manual or automatic, resumed and
+ * retried ones included); `other`, anything else: another plugin's call through the harness's `Models`, a plugin's
+ * own summary for a compaction among them. A call shaped as Durable's summary (the conversation's provider session id,
+ * no prompt cache, no payload hook) made while that conversation's compaction runs is told `compaction` too; a turn
+ * made while the providers plugin is applied anew may be told `other`.
  */
 export type PayloadPurpose = "conversation" | "refresh" | "compaction" | "other";
 

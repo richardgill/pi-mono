@@ -1,86 +1,105 @@
-// What a chat request is for, told to the plugins' payload rewrites (`PayloadRequest.purpose`) on a session's worker.
-// Durable sends a conversation's turns and its compactions' summaries through the held providers, and cache warming its
-// refreshes; none says which it is, so this module watches Durable's hooks:
-// - a turn: Durable runs its `beforeProviderRequest` hooks inside the request's own `onPayload`. The held provider runs
-//   that callback inside `ownPayload`, which keeps a slot in async context the hook marks: only a turn's own payload
-//   hook reaches it, whatever other request runs meanwhile.
-// - a compaction: its `beforeCompact` hook names the conversation; its summary goes with the conversation's provider
-//   session id (Durable's `ProviderDoc`), which only Durable sends. A request carrying a compacted conversation's
-//   provider session id that is no turn is its summary. One resumed after the worker restarted runs no `beforeCompact`
-//   in this worker: its summary is `other`.
+// What a chat request is for, told to the plugins' payload rewrites (`PayloadRequest.purpose`, defined in the contract)
+// on a session's worker. Durable sends a conversation's turns and its compactions' summaries through the held providers,
+// and cache warming its refreshes; none says which it is:
 // - a refresh: cache warming knows its own (`CacheWarming.refreshes`).
+// - a turn: Durable runs its `beforeProviderRequest` hooks inside the request's own `onPayload`. `ownPayload` runs that
+//   callback with a slot of its own in async context, which this module's hook marks: only that request's own payload
+//   hook reaches it, whatever other request runs meanwhile.
+// - a compaction's summary: Durable's request has no payload hook, no prompt cache and the conversation's provider
+//   session id (Durable's `ProviderDoc`). Such a request is the summary while a compaction of a conversation with that
+//   id is running in the session's harness, read from the harness when the request is made: a compaction resumed after
+//   a restart or a reload is one too.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Api, Model } from "@earendil-works/pi-roam/v1";
+import { type Api, BACKGROUND_CONTEXT, type Model, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	CompactionTask,
 	type Extension,
 	GenerationTask,
+	type Harness,
 	hook,
 	ProviderDoc,
 	type StreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { PayloadPurpose } from "./contract.worker.ts";
 
-/** A request's own payload hook run (`ownPayload`): the payload it answered, and whether it was a conversation's turn. */
-export type OwnPayload = { readonly payload: unknown; readonly turn: boolean };
+/** A request's own payload hook run (`RequestPurposes.ownPayload`): the payload it answered, and what the request is for. */
+export type OwnPayload = { readonly payload: unknown; readonly purpose: PayloadPurpose };
 
-/**
- * Runs a request's own payload hook `own` (Durable's `beforeProviderRequest` hooks, for a conversation's turn) on
- * `payload`: the payload it answered (`undefined` keeps it) and whether Durable's hooks ran in it (`RequestPurposes`'
- * hook marks the slot).
- */
-export async function ownPayload(
-	own: StreamOptions["onPayload"],
-	payload: unknown,
-	model: Model<Api>,
-): Promise<OwnPayload> {
-	if (own === undefined) return { payload, turn: false };
-	const slot = { turn: false };
-	const replaced = await TURN.run(slot, () => own(payload, model));
-	return { payload: replaced === undefined ? payload : replaced, turn: slot.turn };
-}
+/** What purposes read outside themselves: cache warming's refreshes and the session's open harness. */
+export type PurposesHost = {
+	/** Whether a request with `signal` is a refresh of cache warming's. */
+	refreshes(signal: AbortSignal | undefined): boolean;
+	/** The session's Durable harness (`undefined`: not open, or closing). */
+	harness(): Harness | undefined;
+};
 
-/** The slot of the request whose own payload hook runs (`ownPayload`), in its async context. */
-const TURN = new AsyncLocalStorage<{ turn: boolean }>();
-
-/**
- * Tells what a request is for, from Durable's hooks (`hooks`, installed with the providers part's) and cache warming's
- * refreshes (`refreshes`). See the file's head.
- */
+/** Tells what a request is for from Durable's hook (`hooks`), cache warming and the open harness: see the file's head. */
 export class RequestPurposes {
-	readonly #refreshes: (signal: AbortSignal | undefined) => boolean;
-	/** The provider session ids of the conversations compacted while the worker lives (a few: one per conversation). */
-	readonly #compacted = new Set<string>();
-	/** Durable's hooks: a turn's payload hook marks its slot; a compaction names its conversation's provider session. */
-	readonly hooks: Extension["hooks"];
+	readonly #host: PurposesHost;
+	/** The slot of the request whose own payload hook runs, in its async context. */
+	readonly #turns = new AsyncLocalStorage<{ turn: boolean }>();
+	/** Durable's hook: a turn's payload hook marks its request's slot. */
+	readonly hooks: NonNullable<Extension["hooks"]>;
 
-	/** Purposes, a refresh told by `refreshes` from its signal. */
-	constructor(refreshes: (signal: AbortSignal | undefined) => boolean) {
-		this.#refreshes = refreshes;
+	/** Purposes over `host`. */
+	constructor(host: PurposesHost) {
+		this.#host = host;
 		this.hooks = [
 			hook(GenerationTask, {
 				beforeProviderRequest: () => {
-					const slot = TURN.getStore();
+					const slot = this.#turns.getStore();
 					if (slot !== undefined) slot.turn = true;
-					return undefined;
-				},
-			}),
-			hook(CompactionTask, {
-				beforeCompact: async (_compaction, api, context) => {
-					const provider = await api.snapshot(ProviderDoc, api.conversationId, context);
-					if (provider?.sessionId !== undefined) this.#compacted.add(provider.sessionId);
 					return undefined;
 				},
 			}),
 		];
 	}
 
+	/**
+	 * Runs the own payload hook of a request with `options` on `payload` (Durable's `beforeProviderRequest` hooks, for a
+	 * conversation's turn): the payload it answered (`undefined` keeps it), and what the request is for.
+	 */
+	async ownPayload(options: StreamOptions | undefined, payload: unknown, model: Model<Api>): Promise<OwnPayload> {
+		const own = options?.onPayload;
+		const slot = { turn: false };
+		const replaced = own === undefined ? undefined : await this.#turns.run(slot, () => own(payload, model));
+		return { payload: replaced === undefined ? payload : replaced, purpose: await this.#purpose(options, slot.turn) };
+	}
+
 	/** What a request with `options` is for, its own payload hook run (`turn`: a conversation's turn ran it). */
-	purpose(options: StreamOptions | undefined, turn: boolean): PayloadPurpose {
-		if (this.#refreshes(options?.signal)) return "refresh";
+	async #purpose(options: StreamOptions | undefined, turn: boolean): Promise<PayloadPurpose> {
+		if (this.#host.refreshes(options?.signal)) return "refresh";
 		if (turn) return "conversation";
+		return (await this.#summary(options)) ? "compaction" : "other";
+	}
+
+	/**
+	 * Whether a request with `options` is a compaction's summary: Durable's summary request (no payload hook, no prompt
+	 * cache, a provider session id) while a compaction of the conversation with that provider session id runs. Read under
+	 * the request's signal; a read that fails (a harness closing meanwhile refuses them) tells no summary: the label never
+	 * fails the request.
+	 */
+	async #summary(options: StreamOptions | undefined): Promise<boolean> {
+		const harness = this.#host.harness();
 		const sessionId = options?.sessionId;
-		return sessionId !== undefined && this.#compacted.has(sessionId) ? "compaction" : "other";
+		if (harness === undefined || sessionId === undefined) return false;
+		if (options?.onPayload !== undefined || options?.cacheRetention !== "none") return false;
+		const signal = options.signal;
+		const context = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
+		try {
+			const { tasks } = await harness.inspect(context);
+			for (const { record, state } of tasks) {
+				if (record.kind !== CompactionTask.definition.name || state.kind !== "running") continue;
+				const provider = await harness.snapshot(ProviderDoc, record.conversationId, context);
+				if (provider?.sessionId === sessionId) return true;
+			}
+			return false;
+		} catch (error) {
+			signal?.throwIfAborted();
+			if (this.#host.harness() === harness)
+				reportError("providers: telling a compaction's summary", error, BACKGROUND_CONTEXT);
+			return false;
+		}
 	}
 }

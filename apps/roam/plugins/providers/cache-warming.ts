@@ -144,7 +144,7 @@ export class CacheWarming {
 	 * Durable's hooks: each response starts its run, each request ends the one before, and the conversation's run's end
 	 * settles it (one array for every give).
 	 */
-	readonly hooks: Extension["hooks"];
+	readonly hooks: NonNullable<Extension["hooks"]>;
 
 	/** Warming bound to `host`. */
 	constructor(host: WarmingHost) {

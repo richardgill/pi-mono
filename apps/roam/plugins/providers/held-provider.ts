@@ -56,11 +56,11 @@ import {
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { BoundAt, RequestBinding, SentRequest } from "./cache-warming.ts";
 import type { ModelId, ModelProvider, ProviderId, RequestAuth } from "./contract.ts";
-import type { PayloadPurpose, PayloadRequest, PayloadRewrite } from "./contract.worker.ts";
+import type { PayloadRequest, PayloadRewrite } from "./contract.worker.ts";
 import { accountTypeOf, NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
-import { ownPayload } from "./request-purposes.ts";
+import type { RequestPurposes } from "./request-purposes.ts";
 
 /**
  * A model's definition as the worker holds it (a chat model, or an image or classifier one fetched for a call): of this
@@ -111,10 +111,10 @@ export type ProviderSource = {
 	) => boolean;
 	/** The plugins' payload rewrites now (`PayloadRewrites`' value), read as each chat request is made. */
 	readonly rewrites: () => Rewrites;
-	/** What a chat request with `options` is for, its own payload hook run (`turn`: a conversation's turn ran it). */
-	readonly purpose: (options: StreamOptions | undefined, turn: boolean) => PayloadPurpose;
-	/** The session the worker's requests are for (none in a test without one). */
-	readonly session: SessionId | undefined;
+	/** Runs a chat request's own payload hook, and tells what the request is for (`RequestPurposes.ownPayload`). */
+	readonly ownPayload: RequestPurposes["ownPayload"];
+	/** The session the worker's requests are for. */
+	readonly session: SessionId;
 };
 
 /** The plugins' payload rewrites, each with its plugin, in plugin order (`PayloadRewrites`' value). */
@@ -124,7 +124,7 @@ export type Rewrites = readonly TableItem<PayloadRewrite>[];
  * What a held provider's requests tell and ask the worker (`ProviderSource`'s): cache warming's `sent` and
  * `dispatchable`, the plugins' payload rewrites, what a request is for and its session.
  */
-export type HeldRequests = Pick<ProviderSource, "sent" | "dispatchable" | "rewrites" | "purpose" | "session">;
+export type HeldRequests = Pick<ProviderSource, "sent" | "dispatchable" | "rewrites" | "ownPayload" | "session">;
 
 /** The request code a request runs through: its model and options as sent. */
 type Run = (
@@ -393,17 +393,16 @@ const WITHHELD_TEXT =
 function rewritten(
 	options: StreamOptions | undefined,
 	rewrites: Rewrites,
-	about: Pick<ProviderSource, "purpose" | "session">,
+	about: Pick<ProviderSource, "ownPayload" | "session">,
 ): StreamOptions | undefined {
 	if (rewrites.length === 0) return options;
 	const signal = options?.signal;
 	const context = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
 	const onPayload = async (payload: unknown, model: Model<Api>) => {
-		const own = await ownPayload(options?.onPayload, payload, model);
+		const own = await about.ownPayload(options, payload, model);
 		let current = own.payload;
 		const { headers: _headers, ...seen } = model;
-		const purpose = about.purpose(options, own.turn);
-		const request: PayloadRequest = about.session === undefined ? { purpose } : { session: about.session, purpose };
+		const request: PayloadRequest = { session: about.session, purpose: own.purpose };
 		for (const { value: rewrite, plugin } of rewrites) {
 			try {
 				// Awaited within the request's signal: a rewrite that never settles doesn't hold a stopped request.

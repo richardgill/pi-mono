@@ -960,7 +960,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a payload goes through the request's own onPayload before the plugins' rewrites",
 		file: `${P}/request-purposes.ts`,
-		find: "const replaced = await TURN.run(slot, () => own(payload, model));",
+		find: "const replaced = own === undefined ? undefined : await this.#turns.run(slot, () => own(payload, model));",
 		replace: "const replaced = undefined;",
 		tests: [`${P}/test/held-provider.test.ts`],
 		fails: "its own onPayload first, then every rewrite in plugin order",
@@ -1008,8 +1008,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a payload rewrite is told the request's session and purpose",
 		file: `${P}/held-provider.ts`,
-		find: "const request: PayloadRequest = about.session === undefined ? { purpose } : { session: about.session, purpose };",
-		replace: "const request: PayloadRequest = { purpose };",
+		find: "const request: PayloadRequest = { session: about.session, purpose: own.purpose };",
+		replace: "const request: PayloadRequest = { purpose: own.purpose };",
 		tests: [`${P}/test/held-provider.test.ts`],
 		fails: "a rewrite is told the request's session and purpose",
 	},
@@ -1024,7 +1024,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a compaction's summary is told compaction",
 		file: `${P}/request-purposes.ts`,
-		find: "if (provider?.sessionId !== undefined) this.#compacted.add(provider.sessionId);",
+		find: "if (provider?.sessionId === sessionId) return true;",
+		replace: "",
+		tests: [`${P}/test/request-purposes.test.ts`],
+		fails: "each request told its purpose and session",
+	},
+	{
+		rule: "only a request shaped as Durable's summary is told compaction",
+		file: `${P}/request-purposes.ts`,
+		find: 'if (options?.onPayload !== undefined || options?.cacheRetention !== "none") return false;',
 		replace: "",
 		tests: [`${P}/test/request-purposes.test.ts`],
 		fails: "each request told its purpose and session",
@@ -1032,7 +1040,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a prompt cache refresh is told refresh",
 		file: `${P}/request-purposes.ts`,
-		find: 'if (this.#refreshes(options?.signal)) return "refresh";',
+		find: 'if (this.#host.refreshes(options?.signal)) return "refresh";',
 		replace: "",
 		tests: [`${P}/test/request-purposes.test.ts`],
 		fails: "each request told its purpose and session",

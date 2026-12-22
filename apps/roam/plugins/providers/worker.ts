@@ -72,9 +72,11 @@ export default defineFacet((host, self) => {
 		let usable: readonly InterfaceHeld<typeof ModelProvider>[] = [];
 		/** Their providers, as the harness's `Models` has them, for warming's refreshes: renewed at each give. */
 		let refreshes = createModels();
+		/** The session's open harness (`undefined`: not open, or closing). */
+		const durable = () => (harness.value?.closing === false ? harness.value.durable : undefined);
 		const warming = new CacheWarming({
 			warm: (provider) => usable.find(({ thing }) => thing === provider)?.ref.promptCache.value.warm === true,
-			harness: () => (harness.value?.closing === false ? harness.value.durable : undefined),
+			harness: durable,
 			models: () => refreshes,
 			busy: (delta) => warmed.set(warmed.value + delta),
 		});
@@ -82,9 +84,9 @@ export default defineFacet((host, self) => {
 			async () => warming,
 			() => warming.close(),
 		);
-		const purposes = new RequestPurposes((signal) => warming.refreshes(signal));
+		const purposes = new RequestPurposes({ refreshes: (signal) => warming.refreshes(signal), harness: durable });
 		// One array for every give, as warming's.
-		const hooks = [...(warming.hooks ?? []), ...(purposes.hooks ?? [])];
+		const hooks = [...warming.hooks, ...purposes.hooks];
 		const inUse = new ModelsInUse(
 			() => settings.value,
 			(kind) => code.value.get(kind)?.value,
@@ -92,7 +94,7 @@ export default defineFacet((host, self) => {
 				sent: (stream, request) => warming.sent(stream, request),
 				dispatchable: (signal, model, bound, now) => warming.dispatchable(signal, model, bound, now),
 				rewrites: () => rewrites.value,
-				purpose: (options, turn) => purposes.purpose(options, turn),
+				ownPayload: (options, payload, model) => purposes.ownPayload(options, payload, model),
 				session: object.registry(WorkerRuntime).value.session,
 			},
 		);

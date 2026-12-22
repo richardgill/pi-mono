@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { type Api, type Model, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
+import { type Api, type Model, PluginError } from "@earendil-works/pi-roam/v1";
 import {
 	createModels,
 	fauxAssistantMessage,
@@ -26,7 +26,7 @@ import type { SentRequest } from "../cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "../compatible-requests.ts";
 import { COMPATIBLE_APIS, type ModelProvider, type PromptCache } from "../contract.ts";
 import { type Defined, heldProvider, type ProviderSource, type Rewrites } from "../held-provider.ts";
-import { modelsSource, NO_REWRITES, UNHOOKED } from "./provider-source.ts";
+import { modelsSource, NO_REWRITES, SESSION, UNHOOKED } from "./provider-source.ts";
 
 const faux = fauxProvider({ provider: "recording", models: [{ id: "m" }] });
 
@@ -157,14 +157,14 @@ describe("a held model provider's request", () => {
 describe("a chat request's payload", () => {
 	/**
 	 * The model and options request code `call` got for a request of `model`, with `rewrites` and its own `options`, its
-	 * purpose and session told by `about`.
+	 * own payload hook run by `about`.
 	 */
 	const sentWith = async (
 		call: "stream" | "streamSimple",
 		rewrites: Rewrites,
 		options: StreamOptions = {},
 		model: Model<Api> = { ...faux.provider.getModels()[0]!, provider: "P" },
-		about: Partial<Pick<ProviderSource, "purpose" | "session">> = {},
+		about: Partial<Pick<ProviderSource, "ownPayload">> = {},
 	) => {
 		const seen: { model: Model<Api>; options: StreamOptions | undefined }[] = [];
 		const code = {
@@ -287,37 +287,34 @@ describe("a chat request's payload", () => {
 		assert.equal(after, 0);
 	});
 
-	const SESSIONS = [
-		{ name: "with the worker's session", session: "s1" as SessionId, told: { session: "s1", purpose: "refresh" } },
-		{ name: "without a session", session: undefined, told: { purpose: "refresh" } },
-	];
-	for (const { name, session, told } of SESSIONS) {
-		it(`tells each rewrite what the request is for, its own payload hook run first, ${name}`, async () => {
-			const asked: { signal: AbortSignal | undefined; turn: boolean }[] = [];
-			const requests: unknown[] = [];
-			const rewrites: Rewrites = [
-				{
-					plugin: "a",
-					value: (_payload, _model, request) => {
-						requests.push(request);
-						return undefined;
-					},
+	it("tells each rewrite the request's session and purpose, from its own payload hook's run", async () => {
+		const ran: unknown[] = [];
+		const requests: unknown[] = [];
+		const rewrites: Rewrites = [
+			{
+				plugin: "a",
+				value: (payload, _model, request) => {
+					requests.push({ payload, request });
+					return undefined;
 				},
-			];
-			const purpose = (options: StreamOptions | undefined, turn: boolean) => {
-				asked.push({ signal: options?.signal, turn });
-				return "refresh" as const;
-			};
-			const controller = new AbortController();
-			const { model, options } = await sentWith("streamSimple", rewrites, { signal: controller.signal }, undefined, {
-				purpose,
-				session,
-			});
-			await options!.onPayload!({ model: "m" }, model);
-			assert.deepEqual(requests, [told], "a rewrite is told the request's session and purpose");
-			assert.deepEqual(asked, [{ signal: controller.signal, turn: false }]);
+			},
+		];
+		const ownPayload: ProviderSource["ownPayload"] = async (options, payload) => {
+			ran.push(options?.signal);
+			return { payload: { ...(payload as object), own: true }, purpose: "refresh" };
+		};
+		const controller = new AbortController();
+		const { model, options } = await sentWith("streamSimple", rewrites, { signal: controller.signal }, undefined, {
+			ownPayload,
 		});
-	}
+		await options!.onPayload!({ model: "m" }, model);
+		assert.deepEqual(
+			requests,
+			[{ payload: { model: "m", own: true }, request: { session: SESSION, purpose: "refresh" } }],
+			"a rewrite is told the request's session and purpose",
+		);
+		assert.deepEqual(ran, [controller.signal]);
+	});
 
 	it("keeps the request's own onPayload as it is while no plugin rewrites", async () => {
 		const onPayload = () => undefined;

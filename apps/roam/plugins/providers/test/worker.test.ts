@@ -128,8 +128,8 @@ describe("the providers plugin on a worker", () => {
 		assert.ok(first.again !== undefined && first.effect !== undefined && first.ready !== undefined);
 		assert.equal(
 			first.hooks?.length,
-			4,
-			"prompt cache warming's hooks and the request purposes', each the generation's and the compaction's",
+			3,
+			"prompt cache warming's hooks (the generation's and the compaction's) and the request purposes' (the generation's)",
 		);
 		const second = part(things as never, OBJECTS);
 		assert.equal(second.tools, first.tools);
