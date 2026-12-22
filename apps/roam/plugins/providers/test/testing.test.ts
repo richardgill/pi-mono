@@ -14,6 +14,7 @@ import { FauxModelProvider, fauxServer, scripted } from "../../../test/faux-mode
 import type { ModelProvider } from "../contract.ts";
 import { SessionModels } from "../contract.ts";
 import { ModelsInUse } from "../models-in-use.ts";
+import { UNHOOKED } from "./provider-source.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
 let s: ProvidersServer;
@@ -65,9 +66,7 @@ describe("testModelProvider", () => {
 						main: ids.conversation("1"),
 					}),
 					() => ({ kind: FauxModelProvider.name, load: async () => scripted() }),
-					// No warming: no request remembered, every one dispatched.
-					{ sent: () => {}, dispatchable: () => true },
-					() => [],
+					UNHOOKED,
 				);
 				const { context: give, cancel } = withCancel(context);
 				inUse.attach(objects, withChordHost(s.host, give));

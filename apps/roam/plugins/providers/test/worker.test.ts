@@ -2,9 +2,8 @@
 // built-in kind and the compatible kind registered (no part of its own) with its request code (`ModelProviderCode`); the interface's one part
 // gives a provider per held model provider with Use whose kind has request code, under its thing's id (none without
 // Use, none for a kind without code), the interface's namespace with its models, config and configure tools (the same
-// tool objects for every give),
-// prompt cache warming's hooks (the same for every give), `again`, `effect` and `ready`; every plugin's payload rewrite
-// served in plugin order, each with its plugin.
+// tool objects for every give), prompt cache warming's and the request purposes' hooks (the same for every give),
+// `again`, `effect` and `ready`; every plugin's payload rewrite served in plugin order, each with its plugin.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -127,7 +126,11 @@ describe("the providers plugin on a worker", () => {
 			],
 		);
 		assert.ok(first.again !== undefined && first.effect !== undefined && first.ready !== undefined);
-		assert.equal(first.hooks?.length, 2, "prompt cache warming's hooks: the generation's and the compaction's");
+		assert.equal(
+			first.hooks?.length,
+			4,
+			"prompt cache warming's hooks and the request purposes', each the generation's and the compaction's",
+		);
 		const second = part(things as never, OBJECTS);
 		assert.equal(second.tools, first.tools);
 		assert.equal(second.hooks, first.hooks);

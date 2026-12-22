@@ -207,6 +207,11 @@ export class CacheWarming {
 		);
 	}
 
+	/** Whether a request with `signal` is a refresh of a run of this warming's. */
+	refreshes(signal: AbortSignal | undefined): boolean {
+		return signal !== undefined && this.#refreshing.has(signal);
+	}
+
 	/**
 	 * Remembers `request` by `stream`'s response: told before Durable reads the response, so its hook finds it. Kept
 	 * without the request's own signal, telemetry, payload hook and auth (a refresh asks for its own), its rewrites only

@@ -63,7 +63,7 @@ import { ModelProviderAccount, ModelProviderStore, ProviderCatalog } from "../ow
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "../own.ts";
 import { catalogStandIn } from "./catalog-stand-in.ts";
 import { own } from "./own-ids.ts";
-import { NO_REWRITES } from "./provider-source.ts";
+import { UNHOOKED } from "./provider-source.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
 const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
@@ -124,12 +124,6 @@ const objectsOf = (session: SessionId) =>
 /** `give` carrying the test host as the worker's (`hold` holds there, as the server: the worker's tick is its too). */
 const onTestHost = (give: Context) => withChordHost(s.host, give);
 
-/** No warming: no request remembered, every one dispatched. */
-const UNWARMED = { sent: () => {}, dispatchable: () => true };
-
-/** No plugin rewrites a payload. */
-const UNREWRITTEN = () => NO_REWRITES;
-
 /** Settings choosing `model` of `provider` for the session. */
 const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
 	model: { provider, model, thinking: "off" },
@@ -187,8 +181,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => settings,
 				() => code.entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			let refreshes = 0;
 			inUse.listen(() => refreshes++);
@@ -212,8 +205,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -243,8 +235,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
-				UNWARMED,
-				() => fast,
+				{ ...UNHOOKED, rewrites: () => fast },
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -268,8 +259,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -306,8 +296,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => settings,
 				() => recordingCode().entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -331,8 +320,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			let refreshes = 0;
 			// The harness gives the part again at a refresh, and the new give's `again` listens anew.
@@ -355,8 +343,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, own.model("no-such-model")),
 				() => recordingCode().entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -371,8 +358,7 @@ describe("the models in use", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			// Never attached: `SessionModels` never arrives.
 			const { context: bound, cancel } = withCancel(context);
@@ -450,8 +436,7 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 			main: conversationKey(ROOT_CONVERSATION_ID),
 		}),
 		() => undefined,
-		UNWARMED,
-		UNREWRITTEN,
+		UNHOOKED,
 	);
 	const effect = withCancel(context);
 	inUse.attach(objects, holding(effect.context));
@@ -473,8 +458,7 @@ describe("the models in use of a configured provider", () => {
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, model),
 				() => code.entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			const { context: give, cancel } = withCancel(context);
 			try {
@@ -719,8 +703,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 				const inUse = new ModelsInUse(
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
-					UNWARMED,
-					UNREWRITTEN,
+					UNHOOKED,
 				);
 				const { context: give, cancel } = withCancel(context);
 				try {
@@ -744,8 +727,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 				const inUse = new ModelsInUse(
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
-					UNWARMED,
-					UNREWRITTEN,
+					UNHOOKED,
 				);
 				const first = withCancel(context);
 				const shortOf = () => inUse.models(held.thing).find(({ id }) => id === model)?.promptCache?.short;
@@ -799,8 +781,12 @@ describe("the models in use after a refresh of their provider's models", () => {
 				const inUse = new ModelsInUse(
 					() => choosing(held.thing, model),
 					() => code.entry,
-					warming,
-					UNREWRITTEN,
+					{
+						...UNHOOKED,
+						sent: (stream, request) => warming.sent(stream, request),
+						dispatchable: (signal, model, bound, rewrites) =>
+							warming.dispatchable(signal, model, bound, rewrites),
+					},
 				);
 				const effect = withCancel(context);
 				try {
@@ -897,8 +883,7 @@ describe("a request whose configuration moves while its key resolves", () => {
 				const inUse = new ModelsInUse(
 					() => choosing(held.thing, model),
 					() => code.entry,
-					UNWARMED,
-					UNREWRITTEN,
+					UNHOOKED,
 				);
 				inUse.attach(objectsOf(session), onTestHost(give));
 				const registry = createModels();
@@ -967,8 +952,7 @@ async function requesting(chosen: (models: readonly ModelId[]) => ModelId, fn: (
 			const inUse = new ModelsInUse(
 				() => choosing(held.thing, model),
 				() => code.entry,
-				UNWARMED,
-				UNREWRITTEN,
+				UNHOOKED,
 			);
 			inUse.attach(objectsOf(session), onTestHost(give));
 			const registry = createModels();

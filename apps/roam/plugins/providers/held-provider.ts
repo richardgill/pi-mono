@@ -18,7 +18,8 @@
 // taken out of an error's message (a transport or a server may echo one).
 // A request asks for the thing's prompt cache retention unless it asked for its own (a compaction's none), so the
 // setting rules and pi-ai's `PI_CACHE_RETENTION` fallback never applies in a session; each request is told to `sent`
-// for cache warming, a bound one with where it went, and the plugins' `PayloadRewrites` its payload goes through.
+// for cache warming, a bound one with where it went, and the plugins' `PayloadRewrites` its payload goes through, told
+// what the request is for (`request-purposes.ts`).
 //
 // Image generation and classification (`generateImages`, `classify`) take the same way for a model of those types the
 // session fetched for a call (`ProviderSource.definition` has it then): refused for one not fetched, bound as a chat
@@ -34,6 +35,7 @@ import {
 	PluginError,
 	type Provider,
 	reportError,
+	type SessionId,
 	type TableItem,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -54,10 +56,11 @@ import {
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { BoundAt, RequestBinding, SentRequest } from "./cache-warming.ts";
 import type { ModelId, ModelProvider, ProviderId, RequestAuth } from "./contract.ts";
-import type { PayloadRewrite } from "./contract.worker.ts";
+import type { PayloadPurpose, PayloadRequest, PayloadRewrite } from "./contract.worker.ts";
 import { accountTypeOf, NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
+import { ownPayload } from "./request-purposes.ts";
 
 /**
  * A model's definition as the worker holds it (a chat model, or an image or classifier one fetched for a call): of this
@@ -108,13 +111,20 @@ export type ProviderSource = {
 	) => boolean;
 	/** The plugins' payload rewrites now (`PayloadRewrites`' value), read as each chat request is made. */
 	readonly rewrites: () => Rewrites;
+	/** What a chat request with `options` is for, its own payload hook run (`turn`: a conversation's turn ran it). */
+	readonly purpose: (options: StreamOptions | undefined, turn: boolean) => PayloadPurpose;
+	/** The session the worker's requests are for (none in a test without one). */
+	readonly session: SessionId | undefined;
 };
 
 /** The plugins' payload rewrites, each with its plugin, in plugin order (`PayloadRewrites`' value). */
 export type Rewrites = readonly TableItem<PayloadRewrite>[];
 
-/** The source's two calls about a request's warming (`ProviderSource`'s `sent` and `dispatchable`). */
-export type RequestWarming = Pick<ProviderSource, "sent" | "dispatchable">;
+/**
+ * What a held provider's requests tell and ask the worker (`ProviderSource`'s): cache warming's `sent` and
+ * `dispatchable`, the plugins' payload rewrites, what a request is for and its session.
+ */
+export type HeldRequests = Pick<ProviderSource, "sent" | "dispatchable" | "rewrites" | "purpose" | "session">;
 
 /** The request code a request runs through: its model and options as sent. */
 type Run = (
@@ -197,7 +207,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 						throw new Error("providers: a prompt cache refresh no longer wanted is not sent");
 					// The request's own address kept: pi-ai lays the auth's per-credential endpoint over it (Copilot's).
 					const sent = { ...now, baseUrl: model.baseUrl, provider: provider.id };
-					return run(provider, sent, rewritten(options, rewrites));
+					return run(provider, sent, rewritten(options, rewrites, source));
 				}
 				// pi-ai's model id, of a model of this provider's.
 				const { defined, auth } = await bind(model.id as ModelId, options?.signal);
@@ -210,7 +220,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 				const sent = { ...chat, baseUrl: at.destination, provider: provider.id };
 				const authed = withAuth(options, defined, auth);
 				const secrets = secretsOf(authed);
-				return withoutSecrets(run(code, sent, rewritten(authed, rewrites)), secrets);
+				return withoutSecrets(run(code, sent, rewritten(authed, rewrites, source)), secrets);
 			},
 			undefined,
 			options?.signal,
@@ -376,23 +386,28 @@ const WITHHELD_TEXT =
 	"The provider refused the request. Its answer isn't shown: it could quote a configured key or header.";
 
 /**
- * `options` whose payload goes through the request's own `onPayload`, then each of `rewrites` in turn: one answering
- * `undefined` keeps it, one that throws is reported and skipped. The rewrites see the model without its headers, and
- * a request aborted meanwhile stops waiting for them.
+ * `options` whose payload goes through the request's own `onPayload`, then each of `rewrites` in turn, told what the
+ * request is for (`about`): one answering `undefined` keeps it, one that throws is reported and skipped. The rewrites
+ * see the model without its headers, and a request aborted meanwhile stops waiting for them.
  */
-function rewritten(options: StreamOptions | undefined, rewrites: Rewrites): StreamOptions | undefined {
+function rewritten(
+	options: StreamOptions | undefined,
+	rewrites: Rewrites,
+	about: Pick<ProviderSource, "purpose" | "session">,
+): StreamOptions | undefined {
 	if (rewrites.length === 0) return options;
-	const own = options?.onPayload;
 	const signal = options?.signal;
 	const context = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
 	const onPayload = async (payload: unknown, model: Model<Api>) => {
-		const replaced = await own?.(payload, model);
-		let current = replaced === undefined ? payload : replaced;
+		const own = await ownPayload(options?.onPayload, payload, model);
+		let current = own.payload;
 		const { headers: _headers, ...seen } = model;
+		const purpose = about.purpose(options, own.turn);
+		const request: PayloadRequest = about.session === undefined ? { purpose } : { session: about.session, purpose };
 		for (const { value: rewrite, plugin } of rewrites) {
 			try {
 				// Awaited within the request's signal: a rewrite that never settles doesn't hold a stopped request.
-				const answer = await awaitWithContext(Promise.resolve(rewrite(current, seen)), context);
+				const answer = await awaitWithContext(Promise.resolve(rewrite(current, seen, request)), context);
 				if (answer !== undefined) current = answer;
 			} catch (error) {
 				signal?.throwIfAborted();

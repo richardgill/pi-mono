@@ -55,16 +55,19 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
 **Changing a model request before it is sent** (a provider-specific field such as a speed tier): contribute a
 `PayloadRewrite` to `PayloadRewrites` from a worker facet. It is pi-ai's `onPayload`: it gets the request body in the
 format of `model.api`, as pi-ai built it, and the model as the request code sends it (`api`, `id`, the address in
-`baseUrl`) without its headers; it answers a new body to send, or `undefined` to keep it. Treat the body as read only:
-never change it in place. The request's key is in neither; a body field the request code turns into a header
-(Anthropic's `betas`) is the body's.
+`baseUrl`) without its headers, and what the request is for (`PayloadRequest`: its `session` and `purpose`); it answers
+a new body to send, or `undefined` to keep it. Treat the body as read only: never change it in place. The request's key
+is in no argument; a body field the request code turns into a header (Anthropic's `betas`) is the body's. A rewrite of
+two parameters ignores the request.
 
 ```ts
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { PayloadRewrites } from "@earendil-works/pi-roam/v1/worker/providers";
 
 export default defineFacet((_host, self) => {
-	self.contribute(PayloadRewrites, (payload, model) => {
+	self.contribute(PayloadRewrites, (payload, model, request) => {
+		// A compaction's summary goes at the standard speed; a refresh as the turn it repeats, or it misses the cache.
+		if (request.purpose === "compaction") return undefined;
 		if (model.api !== "anthropic-messages" || model.id !== "claude-opus-5-5") return undefined;
 		return { ...(payload as object), speed: "fast" };
 	});
@@ -75,7 +78,13 @@ export default defineFacet((_host, self) => {
   the request's own `onPayload` (Durable's `beforeProviderRequest` hooks): a conversation's requests, a compaction's
   summary, a prompt cache refresh and other plugins' calls through the harness's `Models`. Image and classifier calls
   don't.
-- **A refresh repeats the request**: only an identical prompt hits the cache. A refresh goes only through the same
+- **What a request is for** (`request.purpose`): `conversation`, a turn of one of the session's conversations (its
+  agents' and subagents', retries included); `refresh`, a prompt cache refresh repeating one; `compaction`, the summary
+  of a conversation's compaction (manual or automatic); `other`, any other call through the harness's `Models` (another
+  plugin's tool). A compaction resumed after the worker restarted is `other`: its summary can't be told from such a
+  call then. `request.session` is the session whose worker sends the request.
+- **A refresh repeats the request**: only an identical prompt hits the cache. Rewrite a `refresh` as the
+  `conversation` turn it repeats. A refresh goes only through the same
   rewrites as its request (a plugin applied, turned off or on since ends the conversation's warming), and a rewrite
   must answer the same for the same body and model: one that changes its answer (a tier switched in its own settings)
   makes the next refresh miss and write the whole prompt. Nor may it change the output limit (`max_tokens`): a refresh

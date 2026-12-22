@@ -7,7 +7,7 @@
 // closes.
 // The session's image and classifier models go to other plugins' tools through `TypedModels`, over the same models in
 // use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it. Payload rewrites:
-// `PayloadRewrites`.
+// `PayloadRewrites`, told what each request is for by the part's other Durable hooks (`request-purposes.ts`).
 
 import {
 	BACKGROUND_CONTEXT,
@@ -18,7 +18,7 @@ import {
 	reportError,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
-import { createModels, loadProvider, WorkerBusy } from "@earendil-works/pi-roam/v1/worker";
+import { createModels, loadProvider, WorkerBusy, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
 	type InterfaceHeld,
 	lazyKindHarness,
@@ -35,6 +35,7 @@ import { modelMentionWorker } from "./model-expansion.ts";
 import { ModelsInUse } from "./models-in-use.ts";
 import { providersPlugin } from "./plugin.ts";
 import { firstByKey } from "./registries.ts";
+import { RequestPurposes } from "./request-purposes.ts";
 import { configTools, modelsTool } from "./tools.ts";
 import { typedModelAccess } from "./typed-models.ts";
 
@@ -81,11 +82,19 @@ export default defineFacet((host, self) => {
 			async () => warming,
 			() => warming.close(),
 		);
+		const purposes = new RequestPurposes((signal) => warming.refreshes(signal));
+		// One array for every give, as warming's.
+		const hooks = [...(warming.hooks ?? []), ...(purposes.hooks ?? [])];
 		const inUse = new ModelsInUse(
 			() => settings.value,
 			(kind) => code.value.get(kind)?.value,
-			warming,
-			() => rewrites.value,
+			{
+				sent: (stream, request) => warming.sent(stream, request),
+				dispatchable: (signal, model, bound, now) => warming.dispatchable(signal, model, bound, now),
+				rewrites: () => rewrites.value,
+				purpose: (options, turn) => purposes.purpose(options, turn),
+				session: object.registry(WorkerRuntime).value.session,
+			},
 		);
 		object.on(settings, () => inUse.sync());
 		object.contribute(TypedModels, typedModelAccess(inUse));
@@ -109,7 +118,7 @@ export default defineFacet((host, self) => {
 					"The models this session's agents may use, with each one's provider and id; a model provider's " +
 					"configuration (`config`, `configure`: Admin).",
 				tools,
-				hooks: warming.hooks,
+				hooks,
 				providers,
 				again: (refresh) => {
 					const stop = inUse.listen(refresh);

@@ -4,7 +4,7 @@
 // for another plugin's tools: listed and fetched for a call, then called through the harness's `Models`. The plugins'
 // rewrites of a chat request's provider payload (`PayloadRewrites`).
 
-import type { Api, Context, KindName, Model, Provider, TableItem } from "@earendil-works/pi-roam/v1";
+import type { Api, Context, KindName, Model, Provider, SessionId, TableItem } from "@earendil-works/pi-roam/v1";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
 import type { ModelId, ProviderId, TypedModelType, TypedProviderRows } from "./contract.ts";
 import { providersPlugin } from "./plugin.ts";
@@ -41,13 +41,34 @@ export const TypedModels = providersPlugin.registry<TypedModelAccess, TypedModel
 });
 
 /**
- * A rewrite of a chat request's provider payload: pi-ai's `onPayload`. `payload` is the request body in the format of
- * `model.api` (Anthropic's Messages, OpenAI's Responses, ...), as pi-ai built it and the rewrites before this one left
- * it, read only: a change is a new body answered, never one made in place. `model` is the model as the request code
- * sends it (pi-ai's provider id, the address it goes to) without its headers; the key is never in either. Answers the
- * body to send, or `undefined` to keep it.
+ * A rewrite of a chat request's provider payload: pi-ai's `onPayload`, told what the request is for. `payload` is the
+ * request body in the format of `model.api` (Anthropic's Messages, OpenAI's Responses, ...), as pi-ai built it and the
+ * rewrites before this one left it, read only: a change is a new body answered, never one made in place. `model` is
+ * the model as the request code sends it (pi-ai's provider id, the address it goes to) without its headers; the key is
+ * never in any argument. Answers the body to send, or `undefined` to keep it. A rewrite of two parameters ignores
+ * `request`.
  */
-export type PayloadRewrite = (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+export type PayloadRewrite = (
+	payload: unknown,
+	model: Model<Api>,
+	request: PayloadRequest,
+) => unknown | Promise<unknown>;
+
+/** What a request a payload rewrite sees is for: its session and why it is sent. */
+export type PayloadRequest = {
+	/** The session the request is for, when there is one: the session whose worker sends it. */
+	readonly session?: SessionId;
+	readonly purpose: PayloadPurpose;
+};
+
+/**
+ * Why a request is sent: `conversation`, a turn of one of the session's conversations (its agents' and subagents'
+ * requests, retries included); `refresh`, a prompt cache refresh repeating one, which a rewrite treats as that turn so
+ * the cache is hit; `compaction`, the summary of a conversation's compaction (manual or automatic); `other`, anything
+ * else (another plugin's call through the harness's `Models`), and also a compaction resumed after the worker
+ * restarted, whose summary can't be told from such a call.
+ */
+export type PayloadPurpose = "conversation" | "refresh" | "compaction" | "other";
 
 /**
  * Every plugin's payload rewrite, in plugin order (`self.contribute(PayloadRewrites, rewrite)` from a worker facet).
