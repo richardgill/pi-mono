@@ -1,9 +1,10 @@
 // The providers plugin's contract for worker facets (`@earendil-works/pi-roam/v1/worker/providers`, target §7, §19).
 // Each model provider kind's request code, keyed by kind: a held model provider gets a provider only when its kind has
 // an entry here, and the code loads at its first request. The session's image and classifier models (`TypedModels`),
-// for another plugin's tools: listed and fetched for a call, then called through the harness's `Models`.
+// for another plugin's tools: listed and fetched for a call, then called through the harness's `Models`. The plugins'
+// rewrites of a chat request's provider payload (`PayloadRewrites`), applied by every held provider as it sends.
 
-import type { Context, KindName, Provider, TableItem } from "@earendil-works/pi-roam/v1";
+import type { Api, Context, KindName, Model, Provider, TableItem } from "@earendil-works/pi-roam/v1";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
 import type { ModelId, ProviderId, TypedModelType, TypedProviderRows } from "./contract.ts";
 import { providersPlugin } from "./plugin.ts";
@@ -38,3 +39,24 @@ export type TypedModelAccess = {
 export const TypedModels = providersPlugin.registry<TypedModelAccess, TypedModelAccess | undefined>("typed-models", {
 	version: 1,
 });
+
+/**
+ * A rewrite of a chat request's provider payload: pi-ai's `onPayload`. `payload` is the request body in the format of
+ * `model.api` (Anthropic's Messages, OpenAI's Responses, ...), as pi-ai built it and the rewrites before this one left
+ * it; `model` is the model as the request code sends it (pi-ai's provider id, the address it goes to). Answers the
+ * payload to send, or `undefined` to keep it. It sees no auth and no headers.
+ */
+export type PayloadRewrite = (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+
+/**
+ * Every plugin's payload rewrite, in plugin order (`self.contribute(PayloadRewrites, rewrite)` from a worker facet).
+ * Each chat request of every held model provider goes through them in turn at its send, after the request's own
+ * `onPayload` (Durable's `beforeProviderRequest` hooks): a conversation's requests, a compaction's summary, a prompt
+ * cache refresh (so it repeats the request as it went) and another plugin's calls through the harness's `Models`. A
+ * rewrite that throws is reported and skipped: the payload goes on as the ones before it left it. Read at each send:
+ * a plugin applied anew rewrites the next request.
+ */
+export const PayloadRewrites = providersPlugin.registry<PayloadRewrite, readonly TableItem<PayloadRewrite>[]>(
+	"payload-rewrites",
+	{ version: 1 },
+);

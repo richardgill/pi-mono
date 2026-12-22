@@ -634,7 +634,12 @@ moved while the model's definition stayed the same, a new key, resolves once mor
 that definition, the auth's address over the definition's, its headers merged once (catalog, auth, request), so no
 request pairs one configuration's definition with another's auth. Cache warming repeats a bound request only to the
 same definition and address as the one it repeats. Another plugin's model provider (Radius's models, the test kind)
-keeps the plain path: `authorize({})` through `Models`. A program with
+keeps the plain path: `authorize({})` through `Models`. A plugin that changes the request body itself (a speed tier, a
+provider-specific field) contributes a `PayloadRewrite` to `PayloadRewrites` (`/v1/worker/providers`; the providers
+plugin's README, "For plugins"): every held provider applies the rewrites at each send, after the request's own
+`onPayload`, so a compaction's summary and a prompt cache refresh carry the change too. Durable's
+`beforeProviderRequest` hook reaches a conversation's requests only: a refresh it rewrote would repeat a prompt the
+cache never saw. A program with
 plain pipes (a stdio MCP server) starts where the agents work through `MachineProcesses` (`/v1/worker/environments`):
 `start(env, options, ctx)` with an environment `OpenHarness.env` just gave; the environments plugin refuses one it did
 not give and a machine that lost Work since (target §7). HTTP requests leave from where the agents work the same way:

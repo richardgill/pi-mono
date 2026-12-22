@@ -193,7 +193,9 @@ export class CacheWarming {
 	/**
 	 * Remembers `request` by `stream`'s response: told before Durable reads the response, so its hook finds it. Kept
 	 * without the request's own signal, telemetry and payload hook (a host whose payload hooks rewrite the request gets
-	 * no hits from a refresh), and without its auth (a refresh asks for its own).
+	 * no hits from a refresh: Durable's `beforeProviderRequest` hooks hold the generation's agent; the plugins'
+	 * `PayloadRewrites` are the held provider's, applied to a refresh as it is sent), and without its auth (a refresh
+	 * asks for its own).
 	 */
 	sent(stream: AssistantMessageEventStream, request: SentRequest): void {
 		const at = Date.now();

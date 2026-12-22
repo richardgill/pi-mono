@@ -64,6 +64,7 @@ describe("the models tool", () => {
 			() => undefined,
 			// No warming: no request remembered, every one dispatched.
 			{ sent: () => {}, dispatchable: () => true },
+			() => [],
 		);
 		const tool = modelsTool(inUse);
 		assert.equal(tool.name, "pi__providers__model_provider__models");

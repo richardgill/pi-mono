@@ -18,7 +18,9 @@
 // taken out of an error's message (a transport or a server may echo one).
 // A request asks for the thing's prompt cache retention unless it asked for its own (a compaction's none), so the
 // setting rules and pi-ai's `PI_CACHE_RETENTION` fallback never applies in a session; each request is told to `sent`
-// for cache warming, a bound one with where it went.
+// for cache warming, a bound one with where it went. A chat request's payload goes through the plugins'
+// `PayloadRewrites` as it is sent, after its own `onPayload`: a prompt cache refresh comes through here too, so it
+// repeats the request as it went.
 //
 // Image generation and classification (`generateImages`, `classify`) take the same way for a model of those types the
 // session fetched for a call (`ProviderSource.definition` has it then): refused for one not fetched, bound as a chat
@@ -32,6 +34,8 @@ import {
 	type Model,
 	PluginError,
 	type Provider,
+	reportError,
+	type TableItem,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import {
@@ -51,6 +55,7 @@ import {
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { BoundAt, RequestBinding, SentRequest } from "./cache-warming.ts";
 import type { ModelId, ModelProvider, ProviderId, RequestAuth } from "./contract.ts";
+import type { PayloadRewrite } from "./contract.worker.ts";
 import { accountTypeOf, NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
@@ -97,6 +102,8 @@ export type ProviderSource = {
 	 * longer wanted may not).
 	 */
 	readonly dispatchable: (signal: AbortSignal | undefined, model: Model<Api>, bound: BoundAt | undefined) => boolean;
+	/** The plugins' payload rewrites now (`PayloadRewrites`), read at each chat request's send. */
+	readonly rewrites: () => readonly TableItem<PayloadRewrite>[];
 };
 
 /** The source's two calls about a request's warming (`ProviderSource`'s `sent` and `dispatchable`). */
@@ -180,7 +187,8 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 					if (!source.dispatchable(options?.signal, now, undefined))
 						throw new Error("providers: a prompt cache refresh no longer wanted is not sent");
 					// The request's own address kept: pi-ai lays the auth's per-credential endpoint over it (Copilot's).
-					return run(provider, { ...now, baseUrl: model.baseUrl, provider: provider.id }, options);
+					const sent = { ...now, baseUrl: model.baseUrl, provider: provider.id };
+					return run(provider, sent, rewritten(options, source.rewrites()));
 				}
 				// pi-ai's model id, of a model of this provider's.
 				const { defined, auth } = await bind(model.id as ModelId, options?.signal);
@@ -193,7 +201,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 				const sent = { ...chat, baseUrl: at.destination, provider: provider.id };
 				const authed = withAuth(options, defined, auth);
 				const secrets = secretsOf(authed);
-				return withoutSecrets(run(code, sent, authed), secrets);
+				return withoutSecrets(run(code, sent, rewritten(authed, source.rewrites())), secrets);
 			},
 			undefined,
 			options?.signal,
@@ -355,6 +363,30 @@ function redacted(text: string, secrets: Secrets): string {
 /** An error's text withheld: it could quote a configured value too short to take out of it. */
 const WITHHELD_TEXT =
 	"The provider refused the request. Its answer isn't shown: it could quote a configured key or header.";
+
+/**
+ * `options` whose payload goes through the request's own `onPayload`, then each of `rewrites` in turn (one answering
+ * `undefined` keeps it; one that throws is reported and skipped). The rewrites see the payload and the model alone.
+ */
+function rewritten(
+	options: StreamOptions | undefined,
+	rewrites: readonly TableItem<PayloadRewrite>[],
+): StreamOptions | undefined {
+	if (rewrites.length === 0) return options;
+	const own = options?.onPayload;
+	const onPayload = async (payload: unknown, model: Model<Api>) => {
+		let current = (await own?.(payload, model)) ?? payload;
+		for (const { value: rewrite, plugin } of rewrites) {
+			try {
+				current = (await rewrite(current, model)) ?? current;
+			} catch (error) {
+				reportError(`providers: ${plugin}'s payload rewrite of a ${model.id} request`, error, BACKGROUND_CONTEXT);
+			}
+		}
+		return current;
+	};
+	return { ...options, onPayload };
+}
 
 /** The options a request's auth sets: its key, headers and provider settings (of a chat, image or classifier request). */
 type AuthOptions = Pick<StreamOptions, "apiKey" | "headers" | "env" | "signal">;

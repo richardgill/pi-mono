@@ -837,6 +837,40 @@ describe("a refresh's dispatch, after its auth", () => {
 		});
 	}
 
+	it("sends a refresh with the plugins' payload rewrites, as the request went", async () => {
+		const payloads: unknown[] = [];
+		const held = {
+			thing: P,
+			kind: "test.recording",
+			ref: {
+				info: { value: { providerName: "Recording" } },
+				promptCache: { value: { retention: "short", warm: true } },
+				authorize: async () => ({ auth: { apiKey: "faux" } }),
+			},
+		} as unknown as InterfaceHeld<typeof ModelProvider>;
+		const faux = fauxProvider({ provider: "recording", models: [{ id: "m" }] });
+		const provider = heldProvider(held, {
+			...modelsSource(() => [MODEL]),
+			rewrites: () => [{ plugin: "speed", value: (payload) => ({ ...(payload as object), speed: "fast" }) }],
+			code: async () => ({
+				...faux.provider,
+				streamSimple: (model, context, options) => {
+					payloads.push(options?.onPayload?.({ model: model.id }, model));
+					faux.setResponses([fauxAssistantMessage("ok")]);
+					return faux.provider.streamSimple(model, context, options);
+				},
+			}),
+			sent: (stream, request) => w.warming.sent(stream, request),
+			dispatchable: (signal, model, bound) => w.warming.dispatchable(signal, model, bound),
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		w.models.completeSimple = models.completeSimple.bind(models);
+		await answered(response());
+		await after(SHORT_DELAY);
+		assert.deepEqual(await Promise.all(payloads), [{ model: MODEL.id, speed: "fast" }]);
+	});
+
 	it("sends an on-time refresh through the held provider", async () => {
 		const { gate, dispatches } = throughHeldProvider();
 		await answered(response());

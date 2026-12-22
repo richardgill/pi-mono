@@ -6,7 +6,8 @@
 // warmed keeps the worker alive, and its run ends at once when its provider stops warming or loses Use, or the harness
 // closes.
 // The session's image and classifier models go to other plugins' tools through `TypedModels`, over the same models in
-// use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it.
+// use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it. Other plugins'
+// `PayloadRewrites` reach every held provider's chat requests, read at each send.
 
 import {
 	BACKGROUND_CONTEXT,
@@ -28,7 +29,7 @@ import {
 import { CacheWarming } from "./cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "./compatible-requests.ts";
 import { builtInKindOf, CompatibleKind, ModelProvider, type ProviderId, type ProviderTypeId } from "./contract.ts";
-import { ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
+import { ModelProviderCode, type ModelProviderRequests, PayloadRewrites, TypedModels } from "./contract.worker.ts";
 import { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 import { modelMentionWorker } from "./model-expansion.ts";
 import { ModelsInUse } from "./models-in-use.ts";
@@ -41,6 +42,8 @@ export default defineFacet((host, self) => {
 	host.serve(ModelProviderCode, { compose: firstByKey((entry: ModelProviderRequests) => entry.kind) });
 	// The worker's own contribution is the one.
 	host.serve(TypedModels, { compose: (table) => table[0]?.value });
+	// Every plugin's, in plugin order, each with its plugin for a rewrite's report.
+	host.serve(PayloadRewrites, { compose: (table) => table });
 	// Each built-in kind made when a thing of it is first held: making the 44 (9 versions each) took about 20 ms of every
 	// worker's start.
 	for (const { providerType } of BUILT_IN_PROVIDERS) {
@@ -58,6 +61,7 @@ export default defineFacet((host, self) => {
 	]);
 	contribute(host, providersPlugin.id("worker"), (object) => {
 		const code = object.registry(ModelProviderCode);
+		const rewrites = object.registry(PayloadRewrites);
 		// The models chosen: the harness's registry, which the sessions plugin contributes.
 		const settings = object.registry(SessionSettings);
 		const harness = object.registry(SessionHarness);
@@ -81,6 +85,7 @@ export default defineFacet((host, self) => {
 			() => settings.value,
 			(kind) => code.value.get(kind)?.value,
 			warming,
+			() => rewrites.value,
 		);
 		object.on(settings, () => inUse.sync());
 		object.contribute(TypedModels, typedModelAccess(inUse));

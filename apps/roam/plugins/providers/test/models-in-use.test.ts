@@ -124,6 +124,9 @@ const onTestHost = (give: Context) => withChordHost(s.host, give);
 /** No warming: no request remembered, every one dispatched. */
 const UNWARMED = { sent: () => {}, dispatchable: () => true };
 
+/** No plugin rewrites a payload. */
+const NO_REWRITES = () => [];
+
 /** Settings choosing `model` of `provider` for the session. */
 const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
 	model: { provider, model, thinking: "off" },
@@ -178,6 +181,7 @@ describe("the models in use", () => {
 				() => settings,
 				() => code.entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			let refreshes = 0;
 			inUse.listen(() => refreshes++);
@@ -202,6 +206,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -231,6 +236,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => code.entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -268,6 +274,7 @@ describe("the models in use", () => {
 				() => settings,
 				() => recordingCode().entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -292,6 +299,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			let refreshes = 0;
 			// The harness gives the part again at a refresh, and the new give's `again` listens anew.
@@ -315,6 +323,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, own.model("no-such-model")),
 				() => recordingCode().entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			const { context: give, cancel } = withCancel(context);
 			inUse.attach(objectsOf(session), onTestHost(give));
@@ -330,6 +339,7 @@ describe("the models in use", () => {
 				() => choosing(held.thing, models[0]!),
 				() => recordingCode().entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			// Never attached: `SessionModels` never arrives.
 			const { context: bound, cancel } = withCancel(context);
@@ -408,6 +418,7 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 		}),
 		() => undefined,
 		UNWARMED,
+		NO_REWRITES,
 	);
 	const effect = withCancel(context);
 	inUse.attach(objects, holding(effect.context));
@@ -430,6 +441,7 @@ describe("the models in use of a configured provider", () => {
 				() => choosing(held.thing, model),
 				() => code.entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			const { context: give, cancel } = withCancel(context);
 			try {
@@ -675,6 +687,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
 					UNWARMED,
+					NO_REWRITES,
 				);
 				const { context: give, cancel } = withCancel(context);
 				try {
@@ -699,6 +712,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => recordingCode().entry,
 					UNWARMED,
+					NO_REWRITES,
 				);
 				const first = withCancel(context);
 				const shortOf = () => inUse.models(held.thing).find(({ id }) => id === model)?.promptCache?.short;
@@ -753,6 +767,7 @@ describe("the models in use after a refresh of their provider's models", () => {
 					() => choosing(held.thing, model),
 					() => code.entry,
 					warming,
+					NO_REWRITES,
 				);
 				const effect = withCancel(context);
 				try {
@@ -850,6 +865,7 @@ describe("a request whose configuration moves while its key resolves", () => {
 					() => choosing(held.thing, model),
 					() => code.entry,
 					UNWARMED,
+					NO_REWRITES,
 				);
 				inUse.attach(objectsOf(session), onTestHost(give));
 				const registry = createModels();
@@ -919,6 +935,7 @@ async function requesting(chosen: (models: readonly ModelId[]) => ModelId, fn: (
 				() => choosing(held.thing, model),
 				() => code.entry,
 				UNWARMED,
+				NO_REWRITES,
 			);
 			inUse.attach(objectsOf(session), onTestHost(give));
 			const registry = createModels();

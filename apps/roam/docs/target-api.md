@@ -3087,7 +3087,8 @@ prompt cache warming (`plugins/providers/cache-warming.ts`, its policy pi-ai's) 
 pay off even while the conversation's run goes on (pi-ai's `evaluateCacheWarming`, streaming); the conversation's next
 request (`beforeRequest`, after Durable marked it in `pi.live`) and its compaction (`beforeCompact`, before its summary,
 a request of the same model) end it, aborting a refresh in flight. A refresh sends the conversation's last request
-again with a one-token cap through `Models` (the thing's `authorize` at that moment), at pi-ai's delay after the entry
+again with a one-token cap through `Models` (the thing's `authorize` at that moment; the plugins' `PayloadRewrites`
+applied as to the request, so it goes as the request went; Durable's `beforeProviderRequest` hooks not), at pi-ai's delay after the entry
 was written (the request's send, then each answered refresh's), never past the entry's safe deadline (half the margin
 pi-ai leaves before its end, for a late timer), while no request or compaction of the conversation is under way, its
 model is the request's and its context starts with the request's messages (compared whole), its run is under way or it
@@ -5979,6 +5980,9 @@ Pickers use actor projections, not raw rows:
     the worker, `TypedModels` (`/v1/worker/providers`) lists them and fetches one for a call, which the harness's
     `Models` then calls through its held provider (`generateImages`, `classify`), bound to its definition as a chat
     request is: the model tools plugin's tools use it.
+    Every held provider sends each chat request's payload through the plugins' `PayloadRewrites`
+    (`/v1/worker/providers`, section 19) after the request's own `onPayload`: a plugin sets a provider-specific field
+    (a speed tier) on every request of a model, a prompt cache refresh's and a compaction's included.
   - `useSessionModels(workspace, agents)` holds the provider list and each listed provider's
     `ModelProviderModels` through `useHeld` (one hold per provider for the page, shared across sessions) and answer
     `ProviderRows[]` (`{ provider, name, providerName, models }`, `provider` the model provider's thing id, a
@@ -7459,6 +7463,7 @@ their folders' paths; no registration checks whose name it declares: section 2, 
 | page | `CommandMenu` (`pi.command-menu`), `KeyLog` (`pi.key-log`) (the base's, `/v1/web/kit`) | the command menu a handler's `{ page }` opens in, and the key log told every press's decision: each the first contribution, the commands plugin's (new) | |
 | worker | `thingHarness` (`pi.harness.parts`; `pi.harness.interface-parts` for an interface) | a kind's registration and harness part; an interface-wide part, one per plugin and interface, all applied (the harness gives it the holding's list at its slot `<interface>@<plugin>`: the things implementing the interface, of every kind, nearest last, at the binding selected for its interface version) | replaces `ThingHarnessParts`; the model providers' interface-wide part replaces `LoginProviders` (`providers.providers`) |
 | worker | `ModelProviderCode` (`pi.providers.code`) | a model provider kind's request code, keyed by kind, loaded at its first request (new) | replaces `LoginProviders`' request code |
+| worker | `PayloadRewrites` (`pi.providers.payload-rewrites`, `/v1/worker/providers`) | rewrites of a chat request's provider payload (pi-ai's `onPayload`: the body and the model, never its key or headers), applied in plugin order by every held model provider at each send, after the request's own `onPayload`, a prompt cache refresh's and a compaction's included; a throwing one reported and skipped (new) | |
 | worker | `thingTools` / `workspaceTools` (`pi.harness.kind-tools`, `KindTools`, keyed by the kind's name) | an acting kind's tools and the hooks guarding them, built from the session's objects, installed from the first applied holding on, never held (section 6); a second declaration for a kind is reported, the first in plugin order keeps it (new) | |
 | worker | `HarnessPlugins` *(reference)* | extensions always installed, opened before resume, their tools installed as a part's (behind code mode unless `direct`; a tool made without `defineTool` is outside its type check; a tool name an earlier extension owns is left out and reported: section 6) (new) | |
 | worker | `mentionExpander`, `thingMention` (`MentionExpanders`, the mentions plugin's) | mention types' worker sides by type name: `ids`, `available`, `expand`, run as the agents in a call scope of their own each, with the session's objects (section 6, "Mentions"; a thing's mention opens its thing for the call, nothing held) (new) | |

@@ -406,8 +406,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a request carries pi-ai's provider id",
 		file: `${P}/held-provider.ts`,
-		find: "baseUrl: model.baseUrl, provider: provider.id }, options);",
-		replace: "baseUrl: model.baseUrl }, options);",
+		find: "const sent = { ...now, baseUrl: model.baseUrl, provider: provider.id };",
+		replace: "const sent = { ...now, baseUrl: model.baseUrl };",
 		tests: [`${P}/test/held-provider.test.ts`],
 	},
 	{
@@ -936,10 +936,38 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1422: a bound request's error message carries no key or header value",
 		file: `${P}/held-provider.ts`,
-		find: "return withoutSecrets(run(code, sent, authed), secrets);",
-		replace: "return run(code, sent, authed);",
+		find: "return withoutSecrets(run(code, sent, rewritten(authed, source.rewrites())), secrets);",
+		replace: "return run(code, sent, rewritten(authed, source.rewrites()));",
 		tests: [`${P}/test/held-provider.test.ts`],
 		fails: "no value in the error message",
+	},
+	{
+		rule: "a chat request's payload goes through the plugins' rewrites, a prompt cache refresh's too",
+		file: `${P}/held-provider.ts`,
+		find: "return run(provider, sent, rewritten(options, source.rewrites()));",
+		replace: "return run(provider, sent, options);",
+		tests: [`${P}/test/held-provider.test.ts`, `${P}/test/cache-warming.test.ts`],
+	},
+	{
+		rule: "a bound request's payload goes through the plugins' rewrites",
+		file: `${P}/held-provider.ts`,
+		find: "return withoutSecrets(run(code, sent, rewritten(authed, source.rewrites())), secrets);",
+		replace: "return withoutSecrets(run(code, sent, authed), secrets);",
+		tests: [`${P}/test/held-provider.test.ts`],
+	},
+	{
+		rule: "a payload goes through the request's own onPayload before the plugins' rewrites",
+		file: `${P}/held-provider.ts`,
+		find: "let current = (await own?.(payload, model)) ?? payload;",
+		replace: "let current = payload;",
+		tests: [`${P}/test/held-provider.test.ts`],
+	},
+	{
+		rule: "a throwing payload rewrite is skipped, the rest still applied",
+		file: `${P}/held-provider.ts`,
+		find: "current = (await rewrite(current, model)) ?? current;\n\t\t\t} catch (error) {",
+		replace: "current = (await rewrite(current, model)) ?? current;\n\t\t\t} catch (error) {\n\t\t\t\tthrow error;",
+		tests: [`${P}/test/held-provider.test.ts`],
 	},
 	{
 		rule: "ERNDL-1422: a key or header with a control character is refused before the request code",

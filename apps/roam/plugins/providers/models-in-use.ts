@@ -33,6 +33,7 @@ import {
 	type Provider,
 	type Reference,
 	reportError,
+	type TableItem,
 	type Watchable,
 	withAbortSignal,
 	withCancel,
@@ -48,7 +49,7 @@ import {
 	type ProviderId,
 	SessionModels,
 } from "./contract.ts";
-import type { ModelProviderRequests } from "./contract.worker.ts";
+import type { ModelProviderRequests, PayloadRewrite } from "./contract.worker.ts";
 import { type Defined, heldProvider, type RequestWarming } from "./held-provider.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
@@ -101,6 +102,7 @@ export class ModelsInUse {
 	readonly #settings: () => SessionSettings | undefined | null;
 	readonly #code: (kind: KindName) => ModelProviderRequests | undefined;
 	readonly #warming: RequestWarming;
+	readonly #rewrites: () => readonly TableItem<PayloadRewrite>[];
 	/** `SessionModels`, held by the part's effect (`undefined`: none now). */
 	#held: Attached | undefined;
 	/** The models the settings named during the worker's life, by provider. */
@@ -122,16 +124,19 @@ export class ModelsInUse {
 
 	/**
 	 * Models in use as `settings` name them, with each kind's request code from `code`; each request a provider sends
-	 * through `streamSimple` told to `warming`, which says whether it may still be dispatched.
+	 * through `streamSimple` told to `warming`, which says whether it may still be dispatched; each chat request's
+	 * payload rewritten by `rewrites` as it is sent.
 	 */
 	constructor(
 		settings: () => SessionSettings | undefined | null,
 		code: (kind: KindName) => ModelProviderRequests | undefined,
 		warming: RequestWarming,
+		rewrites: () => readonly TableItem<PayloadRewrite>[],
 	) {
 		this.#settings = settings;
 		this.#code = code;
 		this.#warming = warming;
+		this.#rewrites = rewrites;
 	}
 
 	/**
@@ -208,6 +213,7 @@ export class ModelsInUse {
 			streams: (api) => this.#streams.of(api),
 			sent: (stream, request) => this.#warming.sent(stream, request),
 			dispatchable: (signal, model, bound) => this.#warming.dispatchable(signal, model, bound),
+			rewrites: this.#rewrites,
 		});
 		this.#providers.set(held.thing, { ref: held.ref, provider });
 		return provider;

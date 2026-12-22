@@ -3,7 +3,8 @@
 // gives a provider per held model provider with Use whose kind has request code, under its thing's id (none without
 // Use, none for a kind without code), the interface's namespace with its models, config and configure tools (the same
 // tool objects for every give),
-// prompt cache warming's hooks (the same for every give), `again`, `effect` and `ready`.
+// prompt cache warming's hooks (the same for every give), `again`, `effect` and `ready`; every plugin's payload rewrite
+// served in plugin order, each with its plugin.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -25,14 +26,18 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { serveHarnessParts } from "../../../test/harness-parts.ts";
 import { builtInModelProviders, CompatibleKind, ModelProvider } from "../contract.ts";
-import { ModelProviderCode } from "../contract.worker.ts";
+import { ModelProviderCode, type PayloadRewrite, PayloadRewrites } from "../contract.worker.ts";
 
 /** The providers plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
+/** Two other plugins' payload rewrites. */
+const FAST: PayloadRewrite = (payload) => ({ ...(payload as object), speed: "fast" });
+const KEPT: PayloadRewrite = () => undefined;
+
 /**
  * What the harness plugin gives the worker's other plugins: the kinds' parts' registries, the session's settings and
- * harness (none).
+ * harness (none); two other plugins' payload rewrites.
  */
 const STUBS: readonly PluginFacet<PiRoamPrincipal>[] = [
 	{
@@ -43,6 +48,8 @@ const STUBS: readonly PluginFacet<PiRoamPrincipal>[] = [
 			host.serve(SessionHarness, { compose: () => undefined });
 		}),
 	},
+	{ name: "test.speed", facet: defineFacet((_host, self) => self.contribute(PayloadRewrites, FAST)) },
+	{ name: "test.kept", facet: defineFacet((_host, self) => self.contribute(PayloadRewrites, KEPT)) },
 ];
 
 let tested: TestedPlugin<PiRoamPrincipal>;
@@ -78,6 +85,17 @@ describe("the providers plugin on a worker", () => {
 		);
 		const code = (await tested.host.registry(ModelProviderCode, context)).value;
 		assert.deepEqual([...code.keys()], names);
+	});
+
+	it("serves every plugin's payload rewrite in plugin order, each with its plugin", async () => {
+		const rewrites = (await tested.host.registry(PayloadRewrites, context)).value;
+		assert.deepEqual(
+			rewrites.map(({ plugin, value }) => [plugin, value]),
+			[
+				["test.kept", KEPT],
+				["test.speed", FAST],
+			],
+		);
 	});
 
 	it("gives a provider per held model provider with Use whose kind has request code, under its thing's id", async () => {
