@@ -28,7 +28,7 @@ import { liveHost, RunningTerminalsRegistry, type TerminalHost } from "./host.ts
 import { tmuxKey } from "./keys.ts";
 import { sessionLocations, worksOn } from "./locations.ts";
 import { messages } from "./messages.ts";
-import { shellReady, waitFor } from "./output-wait.ts";
+import { typeCommand, waitFor } from "./output-wait.ts";
 import {
 	TerminalTools,
 	type TerminalWait,
@@ -106,10 +106,7 @@ export function serveTerminalTools(host: FacetHost<PiRoamPrincipal>): void {
 						if (theirs.length >= MAX_AGENT_TERMINALS) throw tooMany();
 						const opening = { session, location, name: name ?? "", opener: agents, ...TOOL_SIZE, scheme: DARK };
 						const opened = await host.open(opening);
-						if (command !== undefined) {
-							await shellReady(opened);
-							opened.write(new TextEncoder().encode(`${command}\r`));
-						}
+						if (command !== undefined) await typeCommand(opened, command);
 						return { kind: "opened", terminal: opened.row.terminal };
 					});
 					return readAfter(done, undefined, wait, ctx);

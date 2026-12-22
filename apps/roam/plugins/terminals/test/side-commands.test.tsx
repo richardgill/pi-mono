@@ -2,9 +2,10 @@
 // mounted as a session view with a side area mounts them, in its command scope. Open terminal opens the pane through
 // that view's area; New terminal opens a terminal where the session works (`Terminals.open` at its location, the
 // default size, the page's scheme) and shows it, also from its key (Ctrl+Shift+T here); with the session working
-// nowhere, or for a person who may only watch on its machine (Read), it isn't offered. The platform is Windows here, so
-// `mod` is Ctrl.
-
+// nowhere, or for a person who may only watch on its machine (Read), it isn't offered. Another plugin's open
+// (`useOpenTerminal`, New terminal's too) passes its command and name, starts in a folder relative to where the session
+// works or a full one, refuses one from `~` without opening, and is offered nowhere outside a session area. The
+// platform is Windows here, so `mod` is Ctrl.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, ordered, sessionOf } from "@earendil-works/pi-roam/v1";
@@ -18,11 +19,13 @@ import {
 	standIn,
 	standInRows,
 } from "@earendil-works/pi-roam/v1/testing/page";
-import { CommandScope } from "@earendil-works/pi-roam/v1/web";
+import { CommandScope, type Result } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
+import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { openMenu, pickRow, piKeysStandIn, menuRows as rows } from "../../../test/command-menu-rows.ts";
 import type { TerminalId } from "../contract.ts";
+import { type TerminalOpening, TerminalsPane, useOpenTerminal } from "../contract.web.ts";
 import { TerminalRow, TerminalScreenOrder, Terminals } from "../own.ts";
 import { useSessionWhere } from "../session-location.ts";
 import { TerminalsCommands } from "../side-commands.tsx";
@@ -62,25 +65,47 @@ const TERMINALS: StandIn = {
 	},
 };
 
+/** The session area around the view: what it was asked to show, the pane's token checked. */
+const SIDE = {
+	area: "area",
+	open: (entry: unknown, value?: unknown) => {
+		assert.equal(entry, TerminalsPane);
+		shown.push(value as TerminalId | undefined);
+	},
+} as SessionSide;
+
 /**
- * The view: a button to put the focus inside, where the session works and whether its machines are in (a case waits
- * for them), the pane's commands.
+ * The view, in a session area: a button to put the focus inside, where the session works and whether its machines are
+ * in (a case waits for them), the pane's commands, and another plugin's open of `opening`.
  */
-function View() {
+function View({ opening = {} }: { readonly opening?: TerminalOpening }) {
 	const known = useSessionWhere(sessionOf(session));
 	const machines = useMachines(sessionOf(session));
 	return (
-		<CommandScope>
-			<button data-in="" type="button" />
-			<output data-where="">{known.kind}</output>
-			<output data-machines="">{machines.kind}</output>
-			<TerminalsCommands
-				conversation={ids.conversation("1")}
-				open={(terminal) => void shown.push(terminal)}
-				session={sessionOf(session)}
-			/>
-		</CommandScope>
+		<SessionSideProvider value={SIDE}>
+			<CommandScope>
+				<button data-in="" type="button" />
+				<output data-where="">{known.kind}</output>
+				<output data-machines="">{machines.kind}</output>
+				<TerminalsCommands
+					conversation={ids.conversation("1")}
+					open={(terminal) => void shown.push(terminal)}
+					session={sessionOf(session)}
+				/>
+				<Opener opening={opening} />
+			</CommandScope>
+		</SessionSideProvider>
 	);
+}
+
+/** What another plugin's opens answered, in order. */
+const results: Result<TerminalId>[] = [];
+
+/** Another plugin's open of `opening`: a button while one is offered (`data-open`), else a mark (`data-no-open`). */
+function Opener({ opening }: { readonly opening: TerminalOpening }) {
+	const open = useOpenTerminal(sessionOf(session));
+	if (open === undefined) return <output data-no-open="" />;
+	return <button data-open="" onClick={async () => void results.push(await open(opening))} type="button" />;
 }
 
 /**
@@ -163,6 +188,7 @@ describe("the terminals' commands", () => {
 		const done = page;
 		page = undefined;
 		shown.length = 0;
+		results.length = 0;
 		try {
 			assert.deepEqual(done?.errors, []);
 		} finally {
@@ -210,5 +236,85 @@ describe("the terminals' commands", () => {
 		await focusAt("nowhere");
 		await openMenu(page, "Open terminal");
 		assert.ok(!rows().includes("New terminal"), rows().join(", "));
+	});
+});
+
+describe("another plugin's open (useOpenTerminal)", () => {
+	let page: PageStandIns | undefined;
+
+	afterEach(async () => {
+		const done = page;
+		page = undefined;
+		shown.length = 0;
+		results.length = 0;
+		try {
+			assert.deepEqual(done?.errors, []);
+		} finally {
+			await done?.close(context);
+		}
+	});
+
+	/** Presses the open once it is offered. */
+	async function pressOpen(): Promise<void> {
+		const button = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-open]");
+			assert.ok(found !== null, "the open is offered");
+			return found;
+		});
+		await page!.user.click(button);
+		await waitFor(() => assert.equal(results.length, 1));
+	}
+
+	const cases = [
+		{
+			title: "types its command into a terminal named its name where the session works, and shows it",
+			opening: { command: "nvim", name: "editor" },
+			at: where,
+			passed: { command: "nvim", name: "editor" },
+		},
+		{
+			title: "starts in a folder relative to where the session works",
+			opening: { command: "htop", cwd: "../logs" },
+			at: { machine: "slayer", folder: "/home/a/logs" },
+			passed: { command: "htop" },
+		},
+		{
+			title: "starts in a full folder",
+			opening: { cwd: "/srv/app" },
+			at: { machine: "slayer", folder: "/srv/app" },
+			passed: {},
+		},
+	];
+	for (const { title, opening, at, passed } of cases) {
+		it(title, async () => {
+			page = await openedPage(where);
+			page.render(<View opening={opening} />);
+			await pressOpen();
+			assert.deepEqual(results, [{ kind: "done", value: opened }]);
+			assert.deepEqual(shown, [opened]);
+			assert.deepEqual(opens(page), [{ at, size: { cols: 80, rows: 24 }, scheme: "dark", ...passed }]);
+		});
+	}
+
+	it("refuses a folder from a home folder (~) and opens nothing", async () => {
+		page = await openedPage(where);
+		page.render(<View opening={{ cwd: "~/code" }} />);
+		await pressOpen();
+		assert.equal(results[0]?.kind, "failed");
+		assert.deepEqual(shown, []);
+		assert.deepEqual(opens(page), []);
+	});
+
+	it("is offered nowhere outside a session area", async () => {
+		page = await openedPage(where);
+		page.render(
+			<>
+				<View />
+				<Opener opening={{}} />
+			</>,
+		);
+		// The same holds as the view's open, which is offered: only the area is missing.
+		await waitFor(() => assert.ok(document.querySelector("[data-open]") !== null, "offered in the area"));
+		assert.ok(document.querySelector("[data-no-open]") !== null, "not offered outside it");
 	});
 });

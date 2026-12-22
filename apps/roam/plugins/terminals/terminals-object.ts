@@ -3,8 +3,9 @@
 // it; it tells each change as the splices of the rows that changed, and a replaced host (a reload) gives its screens
 // whole. Each call naming a terminal checks the caller's access to its machine, read anew: opening, closing, renaming,
 // sizing and colouring need Use (the agents Work), attaching only Read, so a person who may watch a terminal watches
-// it. Opening checks the machine it opens on. `attach` answers the socket's address signed in once for the calling
-// sign-in. A call cut while it waited (its caller left the session) does nothing irreversible after Chord answered it.
+// it. Opening checks the machine it opens on, and types its command (if any) once the new shell's prompt is out.
+// `attach` answers the socket's address signed in once for the calling sign-in. A call cut while it waited (its caller
+// left the session) does nothing irreversible after Chord answered it.
 
 import {
 	type Admission,
@@ -34,6 +35,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import type { TerminalId } from "./contract.ts";
 import { liveHost, type RunningTerminals, RunningTerminalsRegistry, type TerminalHost } from "./host.ts";
 import { messages } from "./messages.ts";
+import { typeCommand } from "./output-wait.ts";
 import { attachPath, type Closed, type TerminalScreen, TerminalScreenOrder, Terminals } from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 import type { RunningTerminal } from "./running.ts";
@@ -121,7 +123,7 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				terminals: self.list("terminals", [[store.terminals.ofSession, { session }]]).value,
 				screens: self.list("screens", self.get(ScreenRows, { session }).rows).value,
-				open: async ({ at, name, size, scheme }, ctx) => {
+				open: async ({ at, name, size, scheme, command }, ctx) => {
 					const host = liveHost(running.value);
 					// The rule before the machine is reached for its home: no one learns of a machine they may not use.
 					await checkUse(things, session, at.machine, caller, ctx);
@@ -139,6 +141,8 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 						// Cut while the machine was asked: the call was answered already, nothing opens.
 						cut: ctx.abortSignal,
 					});
+					// Cut while the shell started: the call was answered already, nothing is typed.
+					if (command !== undefined) await typeCommand(opened, command, ctx.abortSignal);
 					return { terminal: opened.row.terminal };
 				},
 				attach: async ({ terminal }, ctx) => {

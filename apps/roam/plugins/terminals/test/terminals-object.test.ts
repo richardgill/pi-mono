@@ -7,8 +7,8 @@
 // machine's home, by the machine rule; closing a terminal with a job in front of its shell answers busy until forced,
 // then kills it and removes its row, and one on a machine that can't tell what is in front (Windows) answers busy with
 // no program, telling the agents so, and one cut while it asked the machine (its caller left the session) kills
-// nothing, as an open cut while it placed its folder opens nothing; a rename shows in the list; a resize reaches every
-// attached page. Its declaration changes only with its version.
+// nothing, as an open cut while it placed its folder opens nothing; an open's command is typed into its new shell; a
+// rename shows in the list; a resize reaches every attached page. Its declaration changes only with its version.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -339,6 +339,21 @@ describe("opening at a place", () => {
 	});
 });
 
+describe("opening with a command", () => {
+	it("types the command into the new shell once its prompt is out", async () => {
+		const owner = await signedIn(w, w.owner);
+		const { terminal } = await as(w, owner, (terminals, ctx) =>
+			terminals.open({ at: here(w), size: { cols: 80, rows: 24 }, command: "echo OPENED-$((2+3))" }, ctx),
+		);
+		const page = await attachAs(owner, terminal);
+		// What the shell prints, not what it echoes: the arithmetic is the shell's.
+		await eventually(
+			() => page.text(),
+			(text) => text.includes("OPENED-5"),
+		);
+	});
+});
+
 describe("renaming", () => {
 	it("shows the new name in the list", async () => {
 		const terminal = await open();
@@ -370,8 +385,8 @@ describe("resizing", () => {
 });
 
 describe("the declaration", () => {
-	it("changes only with its version: 1 has the resize and theme methods", () => {
+	it("changes only with its version: 2 opens with a command", () => {
 		const { name, version, fingerprint } = Terminals;
-		assert.deepEqual([name, version, fingerprint], ["pi.terminals.terminals", 1, "c80403a6f00180c1"]);
+		assert.deepEqual([name, version, fingerprint], ["pi.terminals.terminals", 2, "62faabba1e2fcc9d"]);
 	});
 });

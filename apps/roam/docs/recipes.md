@@ -3953,6 +3953,60 @@ function CountIt({ insert, focus }: ComposerButtonProps) {
 Test: `apps/roam/plugins/mentions/test/web.test.ts`, "the composer's parts". See: target
 [§18](target-api.md#18-reusing-built-ins).
 
+### I want a key that opens a program in a terminal
+
+A command whose handler opens a new terminal where the session works, a command line typed into its shell, and shows
+it in the Terminals pane (`useOpenTerminal`, `/v1/web/terminals`; New terminal uses it too). Its handler lives in the
+session view's command scope: a side entry's `commands`, mounted while a view with the session's area shows it;
+`opens: "open"` keeps the entry, which draws nothing, out of the "+" menu.
+
+```tsx
+// acme-editor/web.tsx
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { type Command, command, plugin, TerminalIcon, useCommand } from "@earendil-works/pi-roam/v1/web";
+import { useOpenTerminal } from "@earendil-works/pi-roam/v1/web/terminals";
+import { SessionParts, type SideCommandsProps, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
+import { messages } from "./messages.ts";
+import { editorPlugin } from "./plugin.ts";
+
+// No default key: a key comes from keybindings.json (`"acme.editor.nvim": { "add": ["alt+e"] }`), or declare `keys`.
+const OpenNvim: Command = { id: editorPlugin.id("nvim"), title: messages.message("nvim"), icon: TerminalIcon };
+
+const CommandsEntry = plugin(editorPlugin.name).sidePart<undefined>("commands");
+
+export default defineFacet((_host, self) => {
+  command(self, OpenNvim);
+  self.contribute(SessionParts, [
+    sidePart({
+      token: CommandsEntry,
+      title: messages.message("nvim"),
+      icon: TerminalIcon,
+      component: () => null,
+      opens: "open",
+      commands: EditorCommands,
+    }),
+  ]);
+});
+
+function EditorCommands({ session }: SideCommandsProps<undefined>) {
+  const openTerminal = useOpenTerminal(session);
+  // Answering the opener's result shows a refusal as the command's failure notice.
+  const open = openTerminal === undefined ? undefined : () => openTerminal({ command: "nvim", name: "nvim" });
+  useCommand(OpenNvim, open);
+  return null;
+}
+```
+
+- `useOpenTerminal(session)` is `undefined` where New terminal isn't offered: while the session's terminals, where it
+  works or its machines load; where it works nowhere; for a person who may only watch on its machine; outside a
+  session's area. The command then has no handler and its key goes on to the browser.
+- `opening` takes `command` (typed with Enter once the shell's prompt is out), `cwd` (relative to where the session
+  works, or full; never from `~`) and `name` (the window's name). The open is the person's: the machine rule (Use) is
+  checked as for New terminal.
+
+See: [the terminals plugin's README](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/terminals/README.md)
+("For plugins"), [page.md](page.md) "Commands and keys".
+
 ---
 
 ## Tests

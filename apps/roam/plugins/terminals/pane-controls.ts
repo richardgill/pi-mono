@@ -10,7 +10,7 @@ import type { Action, PlainAccess, ViewRoute } from "@earendil-works/pi-roam/v1/
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
-import type { TerminalPlace, TerminalRow, Terminals } from "./own.ts";
+import { DEFAULT_SIZE, type TerminalPlace, type TerminalRow, type Terminals } from "./own.ts";
 import { cellsFor } from "./screen.ts";
 import type { SessionWhere } from "./session-location.ts";
 import { schemeOf } from "./terminal-theme.ts";
@@ -61,9 +61,6 @@ export type PaneSetup = {
 
 /** A terminal Kill found busy, by id: the job in front of its shell (`""`: the machine can't tell whether one runs). */
 export type Busy = { readonly terminal: TerminalId; readonly program: string };
-
-/** The size a terminal opens at when the pane can't be measured (its page, alone at it, sizes it to its box). */
-export const DEFAULT_SIZE = { cols: 80, rows: 24 };
 
 /**
  * The pane's actions over `setup` (one object while what they act on and whether one is under way stay, so the parts

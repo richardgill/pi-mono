@@ -14,6 +14,8 @@ outlives the page, a plugin apply, a server restart and a dropped connection.
   their switches on; the kind's own `make`, `config` and `switch` in the same namespace.
 - **Terminal tools** (kind `pi.terminals.tools`) in a place's Settings under Agent tools: one switch per tool.
 - **Commands**: Open terminal, New terminal (Cmd+Shift+T, Ctrl+Shift+T off a Mac) and Paste into terminal.
+- **For other plugins' pages** (`/v1/web/terminals`): `TerminalsPane`, and `useOpenTerminal`, a new terminal running a
+  command, shown in the pane ("For plugins").
 
 Terminals are no thing kind: they belong to their session, and who may use one follows the machine it runs on: a
 person with Use on it (Editor in the session) types into them, one with Read alone (a Viewer or Participant there)
@@ -53,6 +55,22 @@ await tools.pi__terminals__tools__send({ window: "dev", keys: ["C-c"], wait: "ex
 The terminal tools are for interactive programs, dev servers, REPLs and editors; plain commands go through `bash`.
 A call that opens a terminal shows its card in the transcript, even inside a script. Press the title or the icon
 ("Open Terminal 3", for example) to see that terminal in the session's Terminals pane.
+
+## For plugins
+`/v1/web/terminals` gives a page part inside a session's area two ways in: `TerminalsPane`, the pane's token
+(`useSessionSide()?.open(TerminalsPane, terminal)`), and `useOpenTerminal(session)`, which opens a new terminal where
+the session works and shows it there, as New terminal does (New terminal is built on it).
+- `useOpenTerminal(session)` answers an opener, `(opening?: { command?, cwd?, name? }) => Promise<Result<TerminalId>>`,
+  or `undefined` where New terminal isn't offered: while the session's terminals, where it works or its machines load,
+  where it works nowhere, for a person who may only watch on its machine, and outside a session area.
+- `command` is typed into the new shell once its prompt is out, with Enter, as the agents' `open` types theirs; `cwd`
+  is relative to where the session works, or full (never from `~`); `name` names the window.
+- The terminal opens as the person's, with the machine rule checked at the open (Use); a command is nothing they
+  couldn't type themselves. A refusal comes back as a failed `Result`, which a command's handler answers as is: it
+  shows as the command's failure notice.
+
+A key that opens Neovim, its command handled in the session view's command scope: `pi:recipes`, "I want a key that
+opens a program in a terminal".
 
 ## For people
 - **The Terminals pane** of a session (its "+" menu, or Open terminal): New opens a terminal where the session works

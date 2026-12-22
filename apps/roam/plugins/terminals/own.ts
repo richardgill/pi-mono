@@ -44,6 +44,12 @@ export const TerminalSize = obj(TERMINAL_SIZE);
 /** A terminal's size (see `TerminalSize`). */
 export type TerminalSize = Static<typeof TerminalSize>;
 
+/**
+ * The size a page opens a terminal at when it can't measure the pane (its page, alone at it, sizes it to its box): the
+ * commands' and other plugins' opens (`useOpenTerminal`), a pane not drawn yet.
+ */
+export const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
+
 /** A terminal's program: running, or ended with its exit code (none when the machine could not tell). */
 export const TerminalRun = union([
 	obj({ kind: lit("running") }),
@@ -106,6 +112,9 @@ export const ColorScheme = oneOf("light", "dark");
 /** A terminal's name as it is opened with one: short, one line. */
 export const TerminalName = str({ min: 1, max: 60, pattern: "^[^\\n\\r]+$" });
 
+/** A command line typed into a new terminal's shell as a person's page opens it (`Terminals.open`). */
+export const TerminalCommand = str({ min: 1, max: 64 * 1024 });
+
 /**
  * What closing a terminal did: closed, or not yet because a job runs in front of its shell (`program`), or may (`""`:
  * the machine can't tell, as on Windows).
@@ -139,7 +148,7 @@ const PAGE_COLORS = {
  * (`at`), never the server's choice.
  */
 export const Terminals = terminalsPlugin.remote("terminals", {
-	version: 1,
+	version: 2,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.
@@ -151,8 +160,10 @@ export const Terminals = terminalsPlugin.remote("terminals", {
 	methods: {
 		/**
 		 * A new terminal, a login shell at `at` (a machine and folder the session may use: where the pane says New opens,
-		 * "New terminal on…", "Start again here"), at `size` until a page resizes it; `scheme` (dark when left out)
-		 * tells programs that read only their environment (`COLORFGBG`) whether the page is light or dark.
+		 * "New terminal on…", "Start again here", a plugin's `useOpenTerminal`), at `size` until a page resizes it;
+		 * `scheme` (dark when left out) tells programs that read only their environment (`COLORFGBG`) whether the page is
+		 * light or dark. `command` is typed into its shell once its prompt is out, with Enter, before the call answers:
+		 * nothing a person with Use couldn't type themselves.
 		 */
 		open: method(
 			obj({
@@ -160,6 +171,7 @@ export const Terminals = terminalsPlugin.remote("terminals", {
 				name: opt(TerminalName),
 				size: TerminalSize,
 				scheme: opt(ColorScheme),
+				command: opt(TerminalCommand),
 			}),
 			obj({ terminal: TerminalId }),
 		),

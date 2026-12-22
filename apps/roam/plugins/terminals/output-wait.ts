@@ -1,5 +1,5 @@
 // What the agents' calls wait for before they answer (`TerminalWait`), and the wait for a new terminal's shell's first
-// prompt before its command is typed (`shellReady`). A timeout is no error.
+// prompt before its command is typed (`shellReady`, `typeCommand`). A timeout is no error.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { TerminalWait } from "./own.ts";
@@ -88,7 +88,7 @@ const SHELL_SETTLE_MS = 150;
  * typed ahead, a shell without a line editor prints its prompt after the echoed command, so a command's output would
  * start on the prompt's line.
  */
-export function shellReady(terminal: RunningTerminal): Promise<void> {
+function shellReady(terminal: RunningTerminal): Promise<void> {
 	return new Promise((resolve) => {
 		let settle: ReturnType<typeof setTimeout> | undefined;
 		const finish = () => {
@@ -108,4 +108,14 @@ export function shellReady(terminal: RunningTerminal): Promise<void> {
 		const unwatch = terminal.watch(changed);
 		changed();
 	});
+}
+
+/**
+ * Types `command` and Enter into new terminal `terminal` once its shell is ready (`shellReady`); refused, typing
+ * nothing, when `cut` aborted meanwhile (a person's call Chord answered already).
+ */
+export async function typeCommand(terminal: RunningTerminal, command: string, cut?: AbortSignal): Promise<void> {
+	await shellReady(terminal);
+	cut?.throwIfAborted();
+	terminal.write(new TextEncoder().encode(`${command}\r`));
 }

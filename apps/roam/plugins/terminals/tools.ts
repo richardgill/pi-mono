@@ -14,11 +14,10 @@ import {
 	obj,
 	opt,
 	type Reference,
-	resolvedPath,
 	type SessionId,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import type { Location, LocationInput } from "@earendil-works/pi-roam/v1/harness";
+import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationId,
 	chord,
@@ -32,6 +31,7 @@ import { usedTerminal } from "./call-line.ts";
 import type { TerminalId } from "./contract.ts";
 import { TerminalName, TerminalTools, type ToolRead, WindowName } from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
+import { startAt } from "./start-at.ts";
 import { CaptureAnswer, CloseAnswer, ListAnswer, ReadAnswer } from "./tool-answers.ts";
 import { CAPTURE_TOOL, CLOSE_TOOL, LIST_TOOL, OPEN_TOOL, READ_TOOL, SEND_TOOL } from "./tool-names.ts";
 import { captureText, closeText, listText, readText } from "./tool-text.ts";
@@ -100,7 +100,7 @@ function openTool(session: SessionId, locationOf: LocationOf) {
 		replay: "safe",
 		execute: async ({ cwd, wait, match, ignoreCase, timeout, ...opened }, api, context) => {
 			const waitFor = toolWait({ wait, match, ignoreCase, timeout }, { until: "quiet", timeoutS: 10 });
-			const location = startAt(await locationOf(api.conversationId, context), cwd);
+			const location = startAt(hereOf(await locationOf(api.conversationId, context)), cwd);
 			const read = await chord(
 				async (ctx) =>
 					(await ctx.get(TerminalTools, { session })).open(
@@ -311,17 +311,9 @@ function readAnswer(read: ToolRead) {
 	};
 }
 
-/**
- * Where a new terminal starts: the calling conversation's location, in `cwd` (relative to its folder, or full; by the
- * rules of the system the result is spelled for, `full-paths.ts`), its `.` and `..` resolved; refused where the
- * conversation works nowhere, and for a path from a home folder (`~`), which only the machine knows.
- */
-function startAt(location: Location | undefined, cwd: string | undefined): LocationInput {
+/** The calling conversation's location, where its new terminal starts; refused where it works nowhere. */
+function hereOf(location: Location | undefined): Location {
 	if (location === undefined)
 		throw invalid("args", "terminals: this conversation works on no machine, so a terminal has nowhere to open");
-	if (cwd === undefined) return location;
-	if (cwd.startsWith("~"))
-		throw invalid("args", "terminals: `cwd` from a home folder (~) is not known here: give it relative or full");
-	// A full path made from the location's folder and the model's text; the server places it on the machine at the open.
-	return { machine: location.machine, folder: resolvedPath(location.folder, cwd)! };
+	return location;
 }
